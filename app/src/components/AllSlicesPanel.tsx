@@ -1,0 +1,350 @@
+import React, { useMemo, useState } from 'react';
+import type { ParameterKey, SliceStats, SliceStatus } from '../core/types';
+
+export interface SummarySliceRow {
+  id: string;
+  timestampMs: number;
+  suffix: number;
+  zAbs: number | null;
+  status: SliceStatus;
+  stats: SliceStats | null;
+}
+
+interface AllSlicesPanelProps {
+  slices: readonly SummarySliceRow[];
+  selectedSliceId: string | null;
+  onSelectSlice: (id: string) => void;
+}
+
+type BandMode = 'none' | 'sd' | 'ci95';
+
+// Two-tailed 95% Student-t critical values for df = 1..30
+const T95_TABLE: readonly number[] = [
+  0, 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
+  2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086,
+  2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042,
+];
+
+function tCritical95(df: number): number {
+  if (df <= 0) return Number.NaN;
+  if (df <= 30) return T95_TABLE[df]!;
+  return 1.95996 + 2.372 / df;
+}
+
+function bandHalfWidth(sd: number, n: number, mode: BandMode): number {
+  if (mode === 'none' || !Number.isFinite(sd) || n <= 1) return 0;
+  if (mode === 'sd') return sd;
+  return tCritical95(n - 1) * (sd / Math.sqrt(n));
+}
+
+const ZPlot: React.FC<{
+  title: string;
+  unit: string;
+  param: ParameterKey;
+  slices: readonly SummarySliceRow[];
+}> = ({ title, unit, param, slices }) => {
+  const [bandMode, setBandMode] = useState<BandMode>('none');
+
+  const points = useMemo(() => {
+    return slices
+      .filter((s) => s.zAbs !== null && Number.isFinite(s.zAbs))
+      .map((s) => {
+        const fgSt = s.stats ? s.stats.foreground[param] : null;
+        const bgSt = s.stats ? s.stats.background[param] : null;
+        return {
+          z: s.zAbs!,
+          fg: fgSt ? fgSt.mean : Number.NaN,
+          fgHalf: fgSt ? bandHalfWidth(fgSt.sd, fgSt.n, bandMode) : 0,
+          bg: bgSt ? bgSt.mean : Number.NaN,
+          bgHalf: bgSt ? bandHalfWidth(bgSt.sd, bgSt.n, bandMode) : 0,
+        };
+      })
+      .sort((a, b) => a.z - b.z);
+  }, [slices, param, bandMode]);
+
+  const w = 320;
+  const h = 165;
+  const padL = 50;
+  const padR = 14;
+  const padT = 12;
+  const padB = 28;
+  const pw = w - padL - padR;
+  const ph = h - padT - padB;
+
+  const yVals: number[] = [];
+  for (const p of points) {
+    if (Number.isFinite(p.fg)) {
+      yVals.push(p.fg - p.fgHalf, p.fg + p.fgHalf);
+    }
+    if (Number.isFinite(p.bg)) {
+      yVals.push(p.bg - p.bgHalf, p.bg + p.bgHalf);
+    }
+  }
+
+  const hasPoints = points.length > 0 && yVals.length > 0;
+  const zMin = hasPoints ? points[0]!.z : 0;
+  const zMax = hasPoints ? points[points.length - 1]!.z : 1;
+  const zSpan = zMax > zMin ? zMax - zMin : 1;
+
+  let yMin = hasPoints ? Math.min(...yVals) : 0;
+  let yMax = hasPoints ? Math.max(...yVals) : 1;
+  if (yMax <= yMin) {
+    yMin -= 0.5;
+    yMax += 0.5;
+  } else {
+    const pad = (yMax - yMin) * 0.1;
+    yMin -= pad;
+    yMax += pad;
+  }
+
+  const xPx = (z: number) => padL + (zMax > zMin ? ((z - zMin) / zSpan) * pw : pw / 2);
+  const yPx = (v: number) => padT + ((yMax - v) / (yMax - yMin)) * ph;
+
+  const fgPts = points.filter((p) => Number.isFinite(p.fg));
+  const bgPts = points.filter((p) => Number.isFinite(p.bg));
+
+  const toPath = (pts: { z: number; v: number }[]) =>
+    pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${xPx(p.z).toFixed(1)} ${yPx(p.v).toFixed(1)}`).join(' ');
+
+  const toBandPath = (pts: { z: number; v: number; half: number }[]) => {
+    if (pts.length < 2) return '';
+    const upper = pts
+      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xPx(p.z).toFixed(1)} ${yPx(p.v + p.half).toFixed(1)}`)
+      .join(' ');
+    const lower = pts
+      .slice()
+      .reverse()
+      .map((p) => `L ${xPx(p.z).toFixed(1)} ${yPx(p.v - p.half).toFixed(1)}`)
+      .join(' ');
+    return `${upper} ${lower} Z`;
+  };
+
+  return (
+    <div className="param-map-card" style={{ alignItems: 'stretch' }}>
+      <div className="param-map-header">
+        <div style={{ fontWeight: 600, fontSize: 12 }}>
+          {title} vs Z <span className="muted">({unit})</span>
+        </div>
+        <div className="btn-row" style={{ gap: 3 }}>
+          {(
+            [
+              ['none', 'Off'],
+              ['sd', '±SD'],
+              ['ci95', '95% CI'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`small${bandMode === id ? ' active' : ''}`}
+              style={{ padding: '2px 6px', fontSize: 10 }}
+              onClick={() => setBandMode(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        style={{ width: '100%', height: 165, background: '#0b1220', borderRadius: 4 }}
+      >
+        {[0, 0.5, 1].map((f, idx) => {
+          const y = padT + f * ph;
+          const v = yMax - f * (yMax - yMin);
+          return (
+            <g key={idx}>
+              <line x1={padL} y1={y} x2={w - padR} y2={y} stroke="#1e293b" />
+              <text x={padL - 5} y={y + 3} textAnchor="end" fill="#94a3b8" fontSize={9} className="mono">
+                {hasPoints ? v.toFixed(param === 'amplitude' ? 0 : 3) : '—'}
+              </text>
+            </g>
+          );
+        })}
+
+        <line x1={padL} y1={padT} x2={padL} y2={h - padB} stroke="#334155" />
+        <line x1={padL} y1={h - padB} x2={w - padR} y2={h - padB} stroke="#334155" />
+
+        {hasPoints && (
+          <>
+            <text x={padL} y={h - 10} textAnchor="start" fill="#94a3b8" fontSize={9} className="mono">
+              {zMin.toFixed(1)}
+            </text>
+            <text x={w - padR} y={h - 10} textAnchor="end" fill="#94a3b8" fontSize={9} className="mono">
+              {zMax.toFixed(1)} µm
+            </text>
+
+            {/* Pastel shaded SD / 95% CI bands */}
+            {bandMode !== 'none' && bgPts.length > 1 && (
+              <path
+                d={toBandPath(bgPts.map((p) => ({ z: p.z, v: p.bg, half: p.bgHalf })))}
+                fill="rgba(147, 197, 253, 0.26)"
+                stroke="none"
+              />
+            )}
+            {bandMode !== 'none' && fgPts.length > 1 && (
+              <path
+                d={toBandPath(fgPts.map((p) => ({ z: p.z, v: p.fg, half: p.fgHalf })))}
+                fill="rgba(134, 239, 172, 0.28)"
+                stroke="none"
+              />
+            )}
+
+            {/* Single-point error bars when only 1 slice has data */}
+            {bandMode !== 'none' &&
+              bgPts.length === 1 &&
+              bgPts[0]!.bgHalf > 0 && (
+                <line
+                  x1={xPx(bgPts[0]!.z)}
+                  y1={yPx(bgPts[0]!.bg - bgPts[0]!.bgHalf)}
+                  x2={xPx(bgPts[0]!.z)}
+                  y2={yPx(bgPts[0]!.bg + bgPts[0]!.bgHalf)}
+                  stroke="rgba(147, 197, 253, 0.7)"
+                  strokeWidth={2}
+                />
+              )}
+            {bandMode !== 'none' &&
+              fgPts.length === 1 &&
+              fgPts[0]!.fgHalf > 0 && (
+                <line
+                  x1={xPx(fgPts[0]!.z)}
+                  y1={yPx(fgPts[0]!.fg - fgPts[0]!.fgHalf)}
+                  x2={xPx(fgPts[0]!.z)}
+                  y2={yPx(fgPts[0]!.fg + fgPts[0]!.fgHalf)}
+                  stroke="rgba(134, 239, 172, 0.75)"
+                  strokeWidth={2}
+                />
+              )}
+
+            {bgPts.length > 1 && (
+              <path
+                d={toPath(bgPts.map((p) => ({ z: p.z, v: p.bg })))}
+                fill="none"
+                stroke="#3b82f6"
+                strokeWidth={1.8}
+              />
+            )}
+            {bgPts.map((p, i) => (
+              <circle key={`bg-${i}`} cx={xPx(p.z)} cy={yPx(p.bg)} r={3} fill="#3b82f6" />
+            ))}
+
+            {fgPts.length > 1 && (
+              <path
+                d={toPath(fgPts.map((p) => ({ z: p.z, v: p.fg })))}
+                fill="none"
+                stroke="#22c55e"
+                strokeWidth={1.8}
+              />
+            )}
+            {fgPts.map((p, i) => (
+              <circle key={`fg-${i}`} cx={xPx(p.z)} cy={yPx(p.fg)} r={3} fill="#22c55e" />
+            ))}
+          </>
+        )}
+      </svg>
+    </div>
+  );
+};
+
+export const AllSlicesPanel: React.FC<AllSlicesPanelProps> = ({
+  slices,
+  selectedSliceId,
+  onSelectSlice,
+}) => {
+  const [sortBy, setSortBy] = useState<'time' | 'z'>('time');
+  const [sortAsc, setSortAsc] = useState(true);
+
+  const sorted = useMemo(() => {
+    const arr = slices.slice();
+    arr.sort((a, b) => {
+      let cmp = 0;
+      if (sortBy === 'time') {
+        cmp = a.timestampMs - b.timestampMs || a.suffix - b.suffix || a.id.localeCompare(b.id);
+      } else {
+        const za = a.zAbs ?? Number.POSITIVE_INFINITY;
+        const zb = b.zAbs ?? Number.POSITIVE_INFINITY;
+        cmp = za - zb;
+      }
+      return sortAsc ? cmp : -cmp;
+    });
+    return arr;
+  }, [slices, sortBy, sortAsc]);
+
+  if (slices.length <= 1) return null;
+
+  const toggleSort = (col: 'time' | 'z') => {
+    if (sortBy === col) setSortAsc((v) => !v);
+    else {
+      setSortBy(col);
+      setSortAsc(true);
+    }
+  };
+
+  const fmt = (v: number | undefined) => (v !== undefined && Number.isFinite(v) ? v.toFixed(4) : '—');
+
+  return (
+    <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="panel-title">
+        <span>All Slices ({slices.length})</span>
+        <div className="legend-row">
+          <span>
+            <span className="legend-dot" style={{ background: '#22c55e' }} />
+            Foreground
+          </span>
+          <span>
+            <span className="legend-dot" style={{ background: '#3b82f6' }} />
+            Background
+          </span>
+        </div>
+      </div>
+
+      <div style={{ overflowX: 'auto' }}>
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th style={{ cursor: 'pointer' }} onClick={() => toggleSort('time')}>
+                Acquisition {sortBy === 'time' ? (sortAsc ? '▲' : '▼') : ''}
+              </th>
+              <th style={{ cursor: 'pointer' }} onClick={() => toggleSort('z')}>
+                Z (µm) {sortBy === 'z' ? (sortAsc ? '▲' : '▼') : ''}
+              </th>
+              <th>Status</th>
+              <th>N fg</th>
+              <th>N bg</th>
+              <th>Shift fg (GHz)</th>
+              <th>Shift bg (GHz)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((s) => (
+              <tr
+                key={s.id}
+                onClick={() => onSelectSlice(s.id)}
+                style={{
+                  cursor: 'pointer',
+                  background: s.id === selectedSliceId ? 'rgba(56, 189, 248, 0.12)' : undefined,
+                }}
+              >
+                <td className="mono">{s.id}</td>
+                <td className="mono">{s.zAbs !== null ? s.zAbs.toFixed(2) : '—'}</td>
+                <td>
+                  <span className={`pill pill-${s.status}`}>{s.status}</span>
+                </td>
+                <td className="mono">{s.stats ? s.stats.foreground.shift.n : '—'}</td>
+                <td className="mono">{s.stats ? s.stats.background.shift.n : '—'}</td>
+                <td className="mono">{fmt(s.stats?.foreground.shift.mean)}</td>
+                <td className="mono">{fmt(s.stats?.background.shift.mean)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="z-plots-grid">
+        <ZPlot title="Shift Mean" unit="GHz" param="shift" slices={slices} />
+        <ZPlot title="FWHM Mean" unit="GHz" param="fwhm" slices={slices} />
+        <ZPlot title="Amplitude Mean" unit="a.u." param="amplitude" slices={slices} />
+      </div>
+    </div>
+  );
+};

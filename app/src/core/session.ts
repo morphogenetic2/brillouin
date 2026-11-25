@@ -1,0 +1,207 @@
+import {
+  DEFAULT_SLICE_SETTINGS,
+  type FrameRect,
+  type MaskOp,
+  type Point,
+  type SessionFile,
+  type SessionSliceEntry,
+  type SliceSettings,
+} from './types';
+
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function validatePoints(raw: unknown): Point[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: Point[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') return null;
+    const p = item as Record<string, unknown>;
+    if (!isFiniteNumber(p.x) || !isFiniteNumber(p.y)) return null;
+    out.push({ x: p.x, y: p.y });
+  }
+  return out;
+}
+
+function validateOp(raw: unknown): MaskOp | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  switch (obj.type) {
+    case 'threshold': {
+      if (!isFiniteNumber(obj.threshold)) return null;
+      if (obj.object !== 'dark' && obj.object !== 'bright') return null;
+      return { type: 'threshold', threshold: obj.threshold, object: obj.object };
+    }
+    case 'mapThreshold': {
+      if (obj.param !== 'shift' && obj.param !== 'fwhm' && obj.param !== 'amplitude') return null;
+      if (!isFiniteNumber(obj.threshold)) return null;
+      if (obj.object !== 'dark' && obj.object !== 'bright') return null;
+      return { type: 'mapThreshold', param: obj.param, threshold: obj.threshold, object: obj.object };
+    }
+    case 'stroke': {
+      const points = validatePoints(obj.points);
+      if (!points || !isFiniteNumber(obj.radius)) return null;
+      if (obj.value !== 0 && obj.value !== 1) return null;
+      const target =
+        obj.target === undefined
+          ? undefined
+          : obj.target === 'foreground' || obj.target === 'excluded'
+            ? obj.target
+            : null;
+      if (target === null) return null;
+      return target
+        ? { type: 'stroke', points, radius: obj.radius, value: obj.value, target }
+        : { type: 'stroke', points, radius: obj.radius, value: obj.value };
+    }
+    case 'polygon':
+    case 'lasso': {
+      const points = validatePoints(obj.points);
+      if (!points) return null;
+      if (obj.value !== 0 && obj.value !== 1) return null;
+      const target =
+        obj.target === undefined
+          ? undefined
+          : obj.target === 'foreground' || obj.target === 'excluded'
+            ? obj.target
+            : null;
+      if (target === null) return null;
+      return target
+        ? { type: obj.type, points, value: obj.value, target }
+        : { type: obj.type, points, value: obj.value };
+    }
+    case 'invert':
+      return { type: 'invert' };
+    case 'fillHoles':
+      return { type: 'fillHoles' };
+    case 'removeSmall': {
+      if (!isFiniteNumber(obj.minAreaUm2) || obj.minAreaUm2 < 0) return null;
+      return { type: 'removeSmall', minAreaUm2: obj.minAreaUm2 };
+    }
+    default:
+      return null;
+  }
+}
+
+function validateSettings(raw: unknown): SliceSettings | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const cutoff = isFiniteNumber(obj.cutoff)
+    ? Math.max(0, Math.min(1, obj.cutoff))
+    : DEFAULT_SLICE_SETTINGS.cutoff;
+  const bandFgCells = isFiniteNumber(obj.bandFgCells)
+    ? Math.max(0, Math.floor(obj.bandFgCells))
+    : DEFAULT_SLICE_SETTINGS.bandFgCells;
+  const bandBgCells = isFiniteNumber(obj.bandBgCells)
+    ? Math.max(0, Math.floor(obj.bandBgCells))
+    : DEFAULT_SLICE_SETTINGS.bandBgCells;
+  const excludeOuterRing =
+    typeof obj.excludeOuterRing === 'boolean'
+      ? obj.excludeOuterRing
+      : DEFAULT_SLICE_SETTINGS.excludeOuterRing;
+  const objectPolarity =
+    obj.objectPolarity === 'dark' || obj.objectPolarity === 'bright'
+      ? obj.objectPolarity
+      : DEFAULT_SLICE_SETTINGS.objectPolarity;
+  const mapPolarity =
+    obj.mapPolarity === 'dark' || obj.mapPolarity === 'bright'
+      ? obj.mapPolarity
+      : DEFAULT_SLICE_SETTINGS.mapPolarity;
+  const maskDownsampleMode =
+    obj.maskDownsampleMode === 'coverage' || obj.maskDownsampleMode === 'fiji-bilinear'
+      ? obj.maskDownsampleMode
+      : DEFAULT_SLICE_SETTINGS.maskDownsampleMode;
+
+  return {
+    cutoff,
+    bandFgCells,
+    bandBgCells,
+    excludeOuterRing,
+    objectPolarity,
+    mapPolarity,
+    maskDownsampleMode,
+  };
+}
+
+function validateFrame(raw: unknown): FrameRect | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const f = raw as Record<string, unknown>;
+  if (
+    !isFiniteNumber(f.left) ||
+    !isFiniteNumber(f.top) ||
+    !isFiniteNumber(f.right) ||
+    !isFiniteNumber(f.bottom)
+  ) {
+    return null;
+  }
+  return {
+    left: Math.round(f.left),
+    top: Math.round(f.top),
+    right: Math.round(f.right),
+    bottom: Math.round(f.bottom),
+  };
+}
+
+export function serializeSession(slices: Record<string, SessionSliceEntry>): string {
+  const payload: SessionFile = { version: 1, slices };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function parseSession(jsonText: string): SessionFile {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    throw new Error('Malformed session file: invalid JSON');
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Malformed session file: root must be an object');
+  }
+
+  const root = parsed as Record<string, unknown>;
+  if (root.version !== 1) {
+    throw new Error(`Unsupported session version: ${String(root.version)}`);
+  }
+
+  if (!root.slices || typeof root.slices !== 'object' || Array.isArray(root.slices)) {
+    throw new Error('Malformed session file: missing slices map');
+  }
+
+  const outSlices: Record<string, SessionSliceEntry> = {};
+  for (const [id, rawEntry] of Object.entries(root.slices as Record<string, unknown>)) {
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+      throw new Error(`Malformed session entry for slice "${id}"`);
+    }
+    const entry = rawEntry as Record<string, unknown>;
+    if (!Array.isArray(entry.ops)) {
+      throw new Error(`Malformed ops array for slice "${id}"`);
+    }
+    const ops: MaskOp[] = [];
+    for (const rawOp of entry.ops) {
+      const valid = validateOp(rawOp);
+      if (!valid) {
+        throw new Error(`Malformed operation in slice "${id}"`);
+      }
+      ops.push(valid);
+    }
+
+    const settings = validateSettings(entry.settings);
+    if (!settings) {
+      throw new Error(`Malformed settings in slice "${id}"`);
+    }
+
+    let frame: FrameRect | undefined;
+    if (entry.frame !== undefined) {
+      const validFrame = validateFrame(entry.frame);
+      if (!validFrame) {
+        throw new Error(`Malformed frame in slice "${id}"`);
+      }
+      frame = validFrame;
+    }
+
+    outSlices[id] = frame ? { ops, settings, frame } : { ops, settings };
+  }
+
+  return { version: 1, slices: outSlices };
+}

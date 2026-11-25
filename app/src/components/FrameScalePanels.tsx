@@ -1,0 +1,242 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type { FrameRect, ScaleInfo, SliceFlag, SliceStatus } from '../core/types';
+
+interface FrameScalePanelsProps {
+  frame: FrameRect | null;
+  detectedFrame: FrameRect | null;
+  fitCenterX: number | null;
+  fitCenterY: number | null;
+  N: number;
+  nx: number;
+  ny: number;
+  stepMm: number;
+  scaleInfo: ScaleInfo;
+  opCount: number;
+  status: SliceStatus;
+  flags: readonly SliceFlag[];
+  disabled: boolean;
+  onChangeFrame: (next: FrameRect) => void;
+  onPlaceAtFitCentre: () => void;
+  onResetFrame: () => void;
+  onSetManualScale: (pxPerMm: number) => void;
+}
+
+export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
+  frame,
+  detectedFrame,
+  fitCenterX,
+  fitCenterY,
+  N,
+  nx,
+  ny,
+  stepMm,
+  scaleInfo,
+  opCount,
+  status,
+  flags,
+  disabled,
+  onChangeFrame,
+  onPlaceAtFitCentre,
+  onResetFrame,
+  onSetManualScale,
+}) => {
+  const cropCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [manualInput, setManualInput] = useState('');
+
+  useEffect(() => {
+    if (scaleInfo.effectivePxPerMm !== null) {
+      setManualInput(String(scaleInfo.effectivePxPerMm));
+    } else {
+      setManualInput('');
+    }
+  }, [scaleInfo.effectivePxPerMm]);
+
+  useEffect(() => {
+    const canvas = cropCanvasRef.current;
+    if (
+      !canvas ||
+      !scaleInfo.panelCropRgba ||
+      !scaleInfo.panelCropWidth ||
+      !scaleInfo.panelCropHeight
+    ) {
+      return;
+    }
+    canvas.width = scaleInfo.panelCropWidth;
+    canvas.height = scaleInfo.panelCropHeight;
+    const ctx = canvas.getContext('2d')!;
+    const imgData = new ImageData(
+      new Uint8ClampedArray(scaleInfo.panelCropRgba),
+      scaleInfo.panelCropWidth,
+      scaleInfo.panelCropHeight,
+    );
+    ctx.putImageData(imgData, 0, 0);
+  }, [scaleInfo.panelCropRgba, scaleInfo.panelCropWidth, scaleInfo.panelCropHeight]);
+
+  const updateEdge = (edge: 'left' | 'top' | 'right', val: number) => {
+    if (!Number.isFinite(val)) return;
+    const base = frame ?? { left: 100, top: 100, right: 300, bottom: 300 };
+    let left = base.left;
+    let top = base.top;
+    let right = base.right;
+
+    if (edge === 'left') left = Math.round(val);
+    if (edge === 'top') top = Math.round(val);
+    if (edge === 'right') right = Math.round(val);
+    if (right <= left + 2) right = left + 2;
+    const bottom = top + (right - left);
+    onChangeFrame({ left, top, right, bottom });
+  };
+
+  const nudge = (edge: 'left' | 'top' | 'right', delta: number) => {
+    if (!frame) return;
+    updateEdge(edge, frame[edge] + delta);
+  };
+
+  return (
+    <div className="center-subpanels">
+      {/* Frame Panel */}
+      <div className="panel">
+        <div className="panel-title">
+          <span>Frame</span>
+          {frame && (
+            <span className="mono muted">
+              {frame.right - frame.left}×{frame.bottom - frame.top} px
+            </span>
+          )}
+        </div>
+
+        {(['left', 'top', 'right'] as const).map((edge) => (
+          <div key={edge} className="frame-row">
+            <span style={{ textTransform: 'capitalize', color: 'var(--text-secondary)' }}>
+              {edge}
+            </span>
+            <div className="frame-nudge">
+              <button
+                type="button"
+                className="small"
+                disabled={disabled || !frame}
+                onClick={() => nudge(edge, -1)}
+              >
+                −1
+              </button>
+              <input
+                type="number"
+                aria-label={`Frame ${edge}`}
+                value={frame ? frame[edge] : ''}
+                disabled={disabled}
+                onChange={(e) => updateEdge(edge, Number(e.target.value))}
+              />
+              <button
+                type="button"
+                className="small"
+                disabled={disabled || !frame}
+                onClick={() => nudge(edge, 1)}
+              >
+                +1
+              </button>
+            </div>
+          </div>
+        ))}
+        <div className="frame-row muted">
+          <span>Bottom (derived)</span>
+          <span className="mono">{frame ? frame.bottom : '—'}</span>
+        </div>
+
+        <div className="btn-row" style={{ marginTop: 8 }}>
+          <button
+            type="button"
+            className="small"
+            disabled={disabled || fitCenterX === null || fitCenterY === null}
+            onClick={onPlaceAtFitCentre}
+          >
+            Place at fit centre
+          </button>
+          <button
+            type="button"
+            className="small"
+            disabled={disabled || !detectedFrame}
+            onClick={onResetFrame}
+          >
+            Reset frame
+          </button>
+        </div>
+      </div>
+
+      {/* Image Scale Panel */}
+      <div className="panel">
+        <div className="panel-title">
+          <span>Image Scale</span>
+          <span className="mono muted">{scaleInfo.source}</span>
+        </div>
+
+        {scaleInfo.panelCropRgba ? (
+          <canvas
+            ref={cropCanvasRef}
+            style={{
+              width: '100%',
+              maxWidth: 210,
+              height: 'auto',
+              imageRendering: 'pixelated',
+              border: '1px solid var(--border-strong)',
+              borderRadius: 4,
+              marginBottom: 6,
+              display: 'block',
+            }}
+          />
+        ) : (
+          <div className="muted" style={{ marginBottom: 6 }}>
+            No Front Panel preview
+          </div>
+        )}
+
+        <div className="btn-row">
+          <input
+            type="number"
+            step="0.1"
+            aria-label="Manual scale px/mm"
+            placeholder="px/mm"
+            value={manualInput}
+            disabled={disabled}
+            onChange={(e) => setManualInput(e.target.value)}
+            style={{ width: 96 }}
+          />
+          <button
+            type="button"
+            className="small"
+            disabled={disabled || !Number.isFinite(Number(manualInput)) || Number(manualInput) <= 0}
+            onClick={() => onSetManualScale(Number(manualInput))}
+          >
+            Set px/mm
+          </button>
+        </div>
+        <div className="muted mono" style={{ marginTop: 6 }}>
+          Panel OCR: {scaleInfo.panelPxPerMm !== null ? `${scaleInfo.panelPxPerMm} px/mm` : 'unreadable'}
+        </div>
+      </div>
+
+      {/* Segmentation Info Panel */}
+      <div className="panel">
+        <div className="panel-title">
+          <span>Segmentation</span>
+          <span className={`pill pill-${status}`}>{status}</span>
+        </div>
+        <div className="muted mono">
+          Grid: {N}×{N} (data: {nx}×{ny})
+        </div>
+        <div className="muted mono">Step: {(stepMm * 1000).toFixed(2)} µm</div>
+        <div className="muted mono">Ops in log: {opCount}</div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 8 }}>
+          {flags.length === 0 ? (
+            <span className="muted">No flags</span>
+          ) : (
+            flags.map((f) => (
+              <span key={f} className="flag-chip">
+                {f}
+              </span>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

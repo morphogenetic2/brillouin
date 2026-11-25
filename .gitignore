@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Large local test datasets (real-data tests skip automatically when absent)
+testdata/
+
+# Test & debug outputs
+app/test-results/
+app/playwright-report/
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

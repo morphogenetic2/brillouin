@@ -1,0 +1,211 @@
+export const APP_VERSION = '1.0.0';
+
+export type ParameterKey = 'shift' | 'fwhm' | 'amplitude';
+
+export const RegionCode = {
+  Background: 0,
+  Foreground: 1,
+  Excluded: 2,
+  NoData: 3,
+} as const;
+
+export type RegionCodeValue = (typeof RegionCode)[keyof typeof RegionCode];
+
+export type RegionName = 'background' | 'foreground' | 'excluded' | 'nodata';
+
+export function regionCodeToName(code: RegionCodeValue): RegionName {
+  switch (code) {
+    case RegionCode.Background:
+      return 'background';
+    case RegionCode.Foreground:
+      return 'foreground';
+    case RegionCode.Excluded:
+      return 'excluded';
+    case RegionCode.NoData:
+      return 'nodata';
+  }
+}
+
+export type ObjectPolarity = 'dark' | 'bright';
+export type MaskTarget = 'foreground' | 'excluded';
+export type MaskDownsampleMode = 'coverage' | 'fiji-bilinear';
+export type ThresholdSource = 'brightfield' | ParameterKey;
+export type ColormapName = 'viridis' | 'turbo' | 'gray';
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export type MaskOp =
+  | { type: 'threshold'; threshold: number; object: ObjectPolarity }
+  | { type: 'mapThreshold'; param: ParameterKey; threshold: number; object: ObjectPolarity }
+  | { type: 'stroke'; points: Point[]; radius: number; value: 0 | 1; target?: MaskTarget }
+  | { type: 'polygon'; points: Point[]; value: 0 | 1; target?: MaskTarget }
+  | { type: 'lasso'; points: Point[]; value: 0 | 1; target?: MaskTarget }
+  | { type: 'invert' }
+  | { type: 'fillHoles' }
+  | { type: 'removeSmall'; minAreaUm2: number };
+
+export interface FrameRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface CropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface GridGeometry {
+  frame: FrameRect;
+  N: number;
+  nx: number;
+  ny: number;
+  interiorLeft: number;
+  interiorTop: number;
+  interiorSize: number;
+  cellStep: number;
+  measuredLeft: number;
+  measuredTop: number;
+  measuredWidth: number;
+  measuredHeight: number;
+  cropRect: CropRect;
+}
+
+export interface SliceSettings {
+  cutoff: number; // 0..1, default 0.5
+  bandFgCells: number; // integer >= 0, default 0
+  bandBgCells: number; // integer >= 0, default 0
+  excludeOuterRing: boolean; // default false
+  objectPolarity: ObjectPolarity; // default 'dark' (brightfield)
+  mapPolarity: ObjectPolarity; // default 'bright' (parameter maps: High values >=)
+  maskDownsampleMode: MaskDownsampleMode; // default 'coverage'
+}
+
+export const DEFAULT_SLICE_SETTINGS: SliceSettings = {
+  cutoff: 0.5,
+  bandFgCells: 0,
+  bandBgCells: 0,
+  excludeOuterRing: false,
+  objectPolarity: 'dark',
+  mapPolarity: 'bright',
+  maskDownsampleMode: 'coverage',
+};
+
+export type SliceFlag =
+  | 'no-frame'
+  | 'centre-mismatch'
+  | 'no-front-panel'
+  | 'empty-region'
+  | 'low-n'
+  | 'scale-mismatch'
+  | 'scale-fallback'
+  | 'scale-missing'
+  | 'error';
+
+export type SliceStatus = 'background' | 'auto' | 'reviewed' | 'flagged';
+
+export interface RegionStats {
+  n: number;
+  nExcluded: number;
+  mean: number;
+  sd: number;
+}
+
+export interface SliceStats {
+  foreground: Record<ParameterKey, RegionStats>;
+  background: Record<ParameterKey, RegionStats>;
+  excluded: Record<ParameterKey, RegionStats>;
+  counts: {
+    foreground: number;
+    background: number;
+    excluded: number;
+    nodata: number;
+  };
+}
+
+export interface BoxPlotStats {
+  n: number;
+  min: number;
+  q1: number;
+  median: number;
+  q3: number;
+  max: number;
+  whiskerLow: number;
+  whiskerHigh: number;
+  outliers: number[];
+}
+
+export interface SliceBoxPlots {
+  shift: { foreground: BoxPlotStats; background: BoxPlotStats; excluded: BoxPlotStats };
+  fwhm: { foreground: BoxPlotStats; background: BoxPlotStats; excluded: BoxPlotStats };
+  amplitude: { foreground: BoxPlotStats; background: BoxPlotStats; excluded: BoxPlotStats };
+}
+
+export interface DecodedImage {
+  width: number;
+  height: number;
+  rgba: Uint8ClampedArray;
+}
+
+export interface MapMatrix {
+  data: Float64Array;
+  width: number;
+  height: number;
+}
+
+export interface ScanPointRow {
+  id: number;
+  xMm: number;
+  yMm: number;
+  shift: number;
+  fwhm: number;
+  amplitude: number;
+}
+
+export interface ScanTableData {
+  rows: ScanPointRow[];
+  nx: number;
+  ny: number;
+  stepMm: number;
+  xValuesMm: number[];
+  yValuesMm: number[];
+}
+
+export interface FitParamsData {
+  fitCenterX: number | null;
+  fitCenterY: number | null;
+  laserWavelengthNm: number | null;
+}
+
+export interface ScaleInfo {
+  panelPxPerMm: number | null;
+  effectivePxPerMm: number | null;
+  manualPxPerMm: number | null;
+  source: 'panel' | 'manual' | 'fallback' | 'missing';
+  panelCropRgba?: Uint8ClampedArray;
+  panelCropWidth?: number;
+  panelCropHeight?: number;
+  panelRawText?: string;
+}
+
+export interface SkippedFolder {
+  name: string;
+  reason: string;
+}
+
+export interface SessionSliceEntry {
+  ops: MaskOp[];
+  settings: SliceSettings;
+  frame?: FrameRect;
+}
+
+export interface SessionFile {
+  version: 1;
+  slices: Record<string, SessionSliceEntry>;
+}
