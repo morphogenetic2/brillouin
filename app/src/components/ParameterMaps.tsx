@@ -6,6 +6,7 @@ import {
   sampleColormap,
 } from '../core/colormaps';
 import { RegionCode, type ColormapName, type GridGeometry, type ParameterKey } from '../core/types';
+import { HelpTip } from './HelpTip';
 
 interface SingleMapProps {
   paramKey: ParameterKey;
@@ -305,14 +306,21 @@ export const ParameterMaps: React.FC<ParameterMapsProps> = ({
         <span>Parameter Maps</span>
         <div className="btn-row">
           {hasMultipleSlices && (
-            <label className="check-row" style={{ fontSize: 11, textTransform: 'none' }}>
-              <input
-                type="checkbox"
-                checked={lockStackScale}
-                onChange={onToggleLockStackScale}
-              />
-              Lock scale across stack
-            </label>
+            <span className="check-row-with-help">
+              <label className="check-row" style={{ fontSize: 11, textTransform: 'none' }}>
+                <input
+                  type="checkbox"
+                  checked={lockStackScale}
+                  onChange={onToggleLockStackScale}
+                />
+                Lock scale across stack
+              </label>
+              <HelpTip title="Lock Scale Across Stack">
+                Fixes each parameter&apos;s colormap min/max to the global range across all loaded
+                Z-slices so colors stay directly comparable as you step through Z. Uncheck to
+                auto-stretch each slice individually.
+              </HelpTip>
+            </span>
           )}
           <span className="muted mono">{mapSizePx} px</span>
           <span className="muted">Colormap:</span>

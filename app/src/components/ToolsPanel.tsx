@@ -8,6 +8,7 @@ import type {
   ThresholdSource,
 } from '../core/types';
 import type { ViewerTool } from './BFViewer';
+import { HelpTip } from './HelpTip';
 import { HistogramControl } from './HistogramControl';
 import {
   IconBrush,
@@ -177,22 +178,29 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
           onCommitThreshold={onCommitThreshold}
         />
 
-        <label
-          className="check-row"
-          title={
-            activeViewerMap === null
-              ? 'Brightfield image is currently loaded in the viewer'
-              : 'Threshold the brightfield image instead of the parameter map loaded in the viewer'
-          }
-        >
-          <input
-            type="checkbox"
-            checked={activeViewerMap === null ? true : segmentBrightfield}
-            disabled={dis || activeViewerMap === null}
-            onChange={(e) => onToggleSegmentBrightfield(e.target.checked)}
-          />
-          Segment brightfield
-        </label>
+        <div className="check-row-with-help">
+          <label
+            className="check-row"
+            title={
+              activeViewerMap === null
+                ? 'Brightfield image is currently loaded in the viewer'
+                : 'Threshold the brightfield image instead of the parameter map loaded in the viewer'
+            }
+          >
+            <input
+              type="checkbox"
+              checked={activeViewerMap === null ? true : segmentBrightfield}
+              disabled={dis || activeViewerMap === null}
+              onChange={(e) => onToggleSegmentBrightfield(e.target.checked)}
+            />
+            Segment brightfield
+          </label>
+          <HelpTip title="Brightfield vs. Map Thresholding">
+            When you maximize a Brillouin map (Shift, FWHM, or Amplitude) into the main viewer, the
+            histogram and <strong>Auto (Otsu)</strong> automatically target that map. Check this box
+            to keep thresholding the Brightfield image while viewing a parameter map.
+          </HelpTip>
+        </div>
 
         <div className="btn-row">
           <button type="button" className="primary" style={{ flex: 1 }} disabled={dis} onClick={onAutoOtsu}>
@@ -241,17 +249,18 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
         <div className="tool-grid">
           {(
             [
-              ['pan', 'Pan', <IconPan key="i" size={13} />],
-              ['brush', 'Brush', <IconBrush key="i" size={13} />],
-              ['eraser', 'Eraser', <IconEraser key="i" size={13} />],
-              ['polygon', 'Polygon', <IconPolygon key="i" size={13} />],
-              ['lasso', 'Lasso', <IconLasso key="i" size={13} />],
+              ['pan', 'Pan', 'Pan viewer (H or hold Space)', <IconPan key="i" size={13} />],
+              ['brush', 'Brush', 'Brush tool (B) — [ / ] adjusts radius', <IconBrush key="i" size={13} />],
+              ['eraser', 'Eraser', 'Eraser tool (E)', <IconEraser key="i" size={13} />],
+              ['polygon', 'Polygon', 'Polygon tool (P) — Enter or double-click to close', <IconPolygon key="i" size={13} />],
+              ['lasso', 'Lasso', 'Freehand lasso tool (L)', <IconLasso key="i" size={13} />],
             ] as const
-          ).map(([id, label, icon]) => (
+          ).map(([id, label, tip, icon]) => (
             <button
               key={id}
               type="button"
               className={tool === id ? 'active' : ''}
+              title={tip}
               disabled={dis}
               onClick={() => onChangeTool(id)}
             >
@@ -282,10 +291,24 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
         </div>
 
         <div className="btn-row">
-          <button type="button" className="small" style={{ flex: 1 }} disabled={dis || !canUndo} onClick={onUndo}>
+          <button
+            type="button"
+            className="small"
+            style={{ flex: 1 }}
+            title="Undo last mask edit (Ctrl+Z)"
+            disabled={dis || !canUndo}
+            onClick={onUndo}
+          >
             <IconUndo size={13} /> Undo
           </button>
-          <button type="button" className="small" style={{ flex: 1 }} disabled={dis || !canRedo} onClick={onRedo}>
+          <button
+            type="button"
+            className="small"
+            style={{ flex: 1 }}
+            title="Redo mask edit (Ctrl+Y or Ctrl+Shift+Z)"
+            disabled={dis || !canRedo}
+            onClick={onRedo}
+          >
             <IconRedo size={13} /> Redo
           </button>
         </div>
@@ -320,12 +343,28 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
           >
             <IconFilterSmall size={13} /> Remove small
           </button>
+          <HelpTip title="Remove Small Objects">
+            Deletes isolated foreground islands smaller than the given physical area in µm²
+            (requires a valid <span className="mono">px/mm</span> image scale). Useful for cleaning
+            up dust specks after thresholding.
+          </HelpTip>
         </div>
 
         <div className="divider" />
 
         <div className="panel-title" style={{ marginBottom: 2 }}>
-          <span>Grid Preview &amp; Erosion</span>
+          <span className="title-with-help">
+            Grid Preview &amp; Erosion
+            <HelpTip title="Mask-to-Grid Projection Modes">
+              <strong>Coverage cutoff:</strong> Marks a scan cell Foreground when the fraction of
+              masked brightfield pixels inside that cell is &ge; the cutoff slider.
+              <br />
+              <strong>Fiji bilinear:</strong> Downsamples the binary mask (0 / 255) to the map
+              grid via bilinear averaging—only pure <span className="mono">255</span> cells stay
+              Foreground, <span className="mono">0</span> stays Background, and aliased edge cells (
+              <span className="mono">1–254</span>) become Excluded.
+            </HelpTip>
+          </span>
         </div>
 
         <div className="segmented" role="group" aria-label="Mask to grid mode">
@@ -382,7 +421,14 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
         )}
 
         <div className="frame-row">
-          <span className="muted">FG band (cells)</span>
+          <span className="muted title-with-help">
+            FG band (cells)
+            <HelpTip title="FG & BG Erosion Bands">
+              Excludes cells within <em>k</em> grid steps of the Foreground/Background border to
+              avoid PSF mixing at cell boundaries. Bands are <strong>non-cascading</strong>: FG and
+              BG bands are computed simultaneously from the initial boundary.
+            </HelpTip>
+          </span>
           <div className="btn-row">
             <input
               type="number"

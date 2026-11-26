@@ -187,3 +187,11 @@ export const IconReset: React.FC<IconProps> = ({ size }) => (
     <path d="M13 8a5 5 0 1 1-1.5-3.6L13 6M13 2.8V6H9.8" />
   </Svg>
 );
+
+export const IconHelp: React.FC<IconProps> = ({ size }) => (
+  <Svg size={size}>
+    <circle cx="8" cy="8" r="6" />
+    <path d="M6.2 6.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.4-1.8 2.5" />
+    <circle cx="8" cy="11.6" r="0.6" fill="currentColor" stroke="none" />
+  </Svg>
+);

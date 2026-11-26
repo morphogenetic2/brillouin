@@ -39,9 +39,12 @@ import {
 import { BFViewer, type ViewerTool } from './components/BFViewer';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
 import { FrameScalePanels } from './components/FrameScalePanels';
+import { HelpModal } from './components/HelpModal';
+import { HelpTip } from './components/HelpTip';
 import {
   IconCube3D,
   IconFolder,
+  IconHelp,
   IconMaps,
   IconSave,
   IconSliders,
@@ -180,6 +183,7 @@ export const App: React.FC = () => {
   const [forceSegmentBrightfield, setForceSegmentBrightfield] = useState(false);
   const [regionOpacity, setRegionOpacity] = useState<number>(0.55);
   const [show3DModal, setShow3DModal] = useState(false);
+  const [showHelpModal, setShowHelpModal] = useState(false);
   const [spectrumCell, setSpectrumCell] = useState<{ sliceId: string; i: number; j: number } | null>(
     null,
   );
@@ -770,12 +774,21 @@ export const App: React.FC = () => {
     );
   }, [selectedSlice, updateSliceById, runAnalyzeForSlice]);
 
-  // Global keyboard shortcuts (Undo/Redo, slice navigation, tools, brush size, overlays)
+  // Global keyboard shortcuts (Undo/Redo, slice navigation, tools, brush size, overlays, help)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (show3DModal || spectrumCell) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.key === 'F1' || (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey)) {
+        if (!show3DModal && !spectrumCell) {
+          e.preventDefault();
+          setShowHelpModal((v) => !v);
+        }
+        return;
+      }
+
+      if (show3DModal || spectrumCell || showHelpModal) return;
 
       const key = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && key === 'z') {
@@ -827,7 +840,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, selectedId, show3DModal, spectrumCell]);
+  }, [handleUndo, handleRedo, selectedId, show3DModal, spectrumCell, showHelpModal]);
 
   const handleCopyPrevMask = useCallback(() => {
     if (!selectedSlice || !prevSliceWithOps) return;
@@ -1521,6 +1534,14 @@ export const App: React.FC = () => {
           >
             <IconSave /> Save session
           </button>
+          <button
+            type="button"
+            aria-label="Open Help guide"
+            title="User guide & keyboard shortcuts (F1 or ?)"
+            onClick={() => setShowHelpModal(true)}
+          >
+            <IconHelp /> Help
+          </button>
         </div>
       </header>
 
@@ -1580,7 +1601,15 @@ export const App: React.FC = () => {
 
           <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div className="panel-title">
-              <span>Batch Processing</span>
+              <span className="title-with-help">
+                Batch Processing
+                <HelpTip title="Batch Processing">
+                  Re-analyzes every loaded slice and propagates your active slice&apos;s settings to
+                  all <strong>untouched</strong> slices. Manually edited slices are never
+                  overwritten. When Otsu is checked, untouched slices are auto-segmented on the
+                  currently active threshold source (Brightfield or maximized Brillouin map).
+                </HelpTip>
+              </span>
             </div>
             <label className="check-row">
               <input
@@ -1645,7 +1674,14 @@ export const App: React.FC = () => {
 
           <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div className="panel-title">
-              <span>Review Queue</span>
+              <span className="title-with-help">
+                Review Queue
+                <HelpTip title="Review Queue">
+                  Steps through slices that raised automatic quality flags (such as missing scan
+                  frame, scale mismatch, or empty/low-N regions). Click <em>Mark reviewed</em> once
+                  you have verified a slice to clear it from the queue.
+                </HelpTip>
+              </span>
               <span className="mono muted">{flaggedIds.length} flagged</span>
             </div>
             <div className="btn-row">
@@ -2064,6 +2100,8 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+
+      {showHelpModal && <HelpModal onClose={() => setShowHelpModal(false)} />}
 
       {toastMessage && (
         <div className="app-toast" role="status" aria-live="polite">

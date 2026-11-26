@@ -5,6 +5,7 @@ import {
   type TTestVariant,
 } from '../core/statistics';
 import type { BoxPlotStats, ParameterKey, SliceBoxPlots, SliceStats } from '../core/types';
+import { HelpTip } from './HelpTip';
 
 interface BoxPlotProps {
   boxPlots: SliceBoxPlots | null;
@@ -265,8 +266,16 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
 
         <div className="ttest-card" aria-label="Student's t-test results">
           <div className="ttest-header">
-            <span className="ttest-title">
+            <span className="ttest-title title-with-help">
               {tTestVariant === 'student' ? "Student's t-test" : "Welch's t-test"}
+              <HelpTip title="Student's vs. Welch's t-test">
+                Two-tailed independent test comparing <strong>Foreground vs. Background</strong>{' '}
+                means for the selected parameter.
+                <br />
+                <strong>Student</strong> assumes equal variances (pooled SD).{' '}
+                <strong>Welch</strong> allows unequal variances and sample sizes—often preferred
+                when cells have higher variance than the surrounding medium.
+              </HelpTip>
             </span>
             <div className="ttest-variant-toggle" role="group" aria-label="t-test variance assumption">
               <button
