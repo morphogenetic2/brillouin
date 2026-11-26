@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { sampleColormap } from '../core/colormaps';
+import { getColormapOverlayStyle, sampleColormap } from '../core/colormaps';
 import type { InputFileItem } from '../core/parsers';
 import { IconFit, IconFolder } from './Icons';
 import {
@@ -223,7 +223,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     bfCanvasRef.current = c;
   }, [bfRgba, width, height]);
 
-  // Offscreen mask overlay cache (uses high-contrast magenta/slate over Brillouin maps, green/amber over grayscale BF)
+  // Offscreen mask overlay cache (colormap-aware high-contrast FG/Excluded colors)
   useEffect(() => {
     if ((!foregroundMask && !excludeMask) || width <= 0 || height <= 0) {
       maskCanvasRef.current = null;
@@ -237,11 +237,13 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     const d = imgData.data;
     const total = width * height;
     const isColorMap = activeParamMap !== null;
+    const overlay = getColormapOverlayStyle(colormap);
+    const [fgR, fgG, fgB] = isColorMap ? overlay.fgRgb : [34, 197, 94];
 
     for (let i = 0; i < total; i++) {
       const p = i * 4;
       if (excludeMask && excludeMask[i] === 1) {
-        if (isColorMap) {
+        if (isColorMap && colormap !== 'gray') {
           d[p] = 15;
           d[p + 1] = 23;
           d[p + 2] = 42;
@@ -253,17 +255,10 @@ export const BFViewer: React.FC<BFViewerProps> = ({
           d[p + 3] = 135;
         }
       } else if (foregroundMask && foregroundMask[i] === 1) {
-        if (isColorMap) {
-          d[p] = 255;
-          d[p + 1] = 230;
-          d[p + 2] = 0;
-          d[p + 3] = 115;
-        } else {
-          d[p] = 34;
-          d[p + 1] = 197;
-          d[p + 2] = 94;
-          d[p + 3] = 115;
-        }
+        d[p] = fgR;
+        d[p + 1] = fgG;
+        d[p + 2] = fgB;
+        d[p + 3] = 115;
       }
     }
     ctx.putImageData(imgData, 0, 0);
@@ -410,9 +405,11 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     }
 
     // Region grid overlay
+    const mapOverlay = getColormapOverlayStyle(colormap);
     if (geom && regions && showRegions) {
       const isColorMap = activeParamMap !== null;
       const op = Math.max(0, Math.min(1, regionOpacity));
+      const [fgR, fgG, fgB] = mapOverlay.fgRgb;
 
       for (let j = 0; j < geom.N; j++) {
         for (let i = 0; i < geom.N; i++) {
@@ -424,14 +421,24 @@ export const BFViewer: React.FC<BFViewerProps> = ({
 
           if (isColorMap) {
             if (code === RegionCode.Foreground) {
-              ctx.fillStyle = `rgba(255, 230, 0, ${(0.28 * op).toFixed(3)})`;
-              ctx.strokeStyle = `rgba(255, 230, 0, ${(0.3 + 0.7 * op).toFixed(3)})`;
+              ctx.fillStyle = `rgba(${fgR}, ${fgG}, ${fgB}, ${(0.28 * op).toFixed(3)})`;
+              ctx.strokeStyle = `rgba(${fgR}, ${fgG}, ${fgB}, ${(0.3 + 0.7 * op).toFixed(3)})`;
             } else if (code === RegionCode.Background) {
-              ctx.fillStyle = 'rgba(0, 0, 0, 0)';
-              ctx.strokeStyle = `rgba(255, 255, 255, ${(0.45 * op).toFixed(3)})`;
+              ctx.fillStyle = mapOverlay.useGreenBlue
+                ? `rgba(56, 189, 248, ${(0.18 * op).toFixed(3)})`
+                : 'rgba(0, 0, 0, 0)';
+              ctx.strokeStyle = mapOverlay.useGreenBlue
+                ? `rgba(56, 189, 248, ${(0.25 + 0.55 * op).toFixed(3)})`
+                : `rgba(255, 255, 255, ${(0.45 * op).toFixed(3)})`;
             } else if (code === RegionCode.Excluded) {
-              ctx.fillStyle = `rgba(15, 23, 42, ${(0.82 * op).toFixed(3)})`;
-              ctx.strokeStyle = `rgba(248, 250, 252, ${(0.25 + 0.65 * op).toFixed(3)})`;
+              ctx.fillStyle =
+                colormap === 'gray'
+                  ? `rgba(245, 158, 11, ${(0.55 * op).toFixed(3)})`
+                  : `rgba(15, 23, 42, ${(0.82 * op).toFixed(3)})`;
+              ctx.strokeStyle =
+                colormap === 'gray'
+                  ? `rgba(251, 191, 36, ${(0.2 + 0.7 * op).toFixed(3)})`
+                  : `rgba(248, 250, 252, ${(0.25 + 0.65 * op).toFixed(3)})`;
             } else {
               ctx.fillStyle = `rgba(15, 23, 42, ${(0.8 * op).toFixed(3)})`;
               ctx.strokeStyle = `rgba(148, 163, 184, ${(0.55 * op).toFixed(3)})`;
@@ -457,7 +464,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
           ctx.strokeRect(x0, y0, geom.cellStep, geom.cellStep);
 
           // High-contrast diagonal hatch on Excluded cells over colormaps
-          if (isColorMap && code === RegionCode.Excluded) {
+          if (isColorMap && colormap !== 'gray' && code === RegionCode.Excluded) {
             ctx.strokeStyle = 'rgba(248, 250, 252, 0.85)';
             ctx.lineWidth = Math.max(1 / scale, 0.6);
             ctx.beginPath();
@@ -523,7 +530,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
         ctx.lineWidth = Math.max(3.8 / scale, 2.4);
         traceFgEdges();
-        ctx.strokeStyle = '#ffe600';
+        ctx.strokeStyle = mapOverlay.fgHex;
         ctx.lineWidth = Math.max(2.0 / scale, 1.2);
         traceFgEdges();
       }
@@ -544,17 +551,18 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     // Live stroke / lasso draft preview
     if (draftStroke && draftStroke.length > 0) {
       const isColorMap = activeParamMap !== null;
+      const [fgR, fgG, fgB] = mapOverlay.fgRgb;
       const strokeColor =
         activeDrawValue === 0
           ? isColorMap
             ? 'rgba(255, 255, 255, 0.9)'
             : 'rgba(239, 68, 68, 0.85)'
           : activeDrawTarget === 'excluded'
-            ? isColorMap
+            ? isColorMap && colormap !== 'gray'
               ? 'rgba(15, 23, 42, 0.85)'
               : 'rgba(245, 158, 11, 0.85)'
             : isColorMap
-              ? 'rgba(255, 230, 0, 0.95)'
+              ? `rgba(${fgR}, ${fgG}, ${fgB}, 0.95)`
               : 'rgba(34, 197, 94, 0.85)';
 
       ctx.strokeStyle = strokeColor;
@@ -572,11 +580,11 @@ export const BFViewer: React.FC<BFViewerProps> = ({
           activeDrawValue === 0
             ? 'rgba(255, 255, 255, 0.22)'
             : activeDrawTarget === 'excluded'
-              ? isColorMap
+              ? isColorMap && colormap !== 'gray'
                 ? 'rgba(15, 23, 42, 0.45)'
                 : 'rgba(245, 158, 11, 0.25)'
               : isColorMap
-                ? 'rgba(255, 230, 0, 0.28)'
+                ? `rgba(${fgR}, ${fgG}, ${fgB}, 0.28)`
                 : 'rgba(34, 197, 94, 0.25)';
         ctx.fill();
       }
@@ -592,11 +600,11 @@ export const BFViewer: React.FC<BFViewerProps> = ({
             ? '#ffffff'
             : '#ef4444'
           : activeDrawTarget === 'excluded'
-            ? isColorMap
+            ? isColorMap && colormap !== 'gray'
               ? '#e2e8f0'
               : '#f59e0b'
             : isColorMap
-              ? '#ffe600'
+              ? mapOverlay.fgHex
               : '#22c55e';
       ctx.strokeStyle = polyColor;
       ctx.lineWidth = Math.max(1.5 / scale, 1);
@@ -632,11 +640,11 @@ export const BFViewer: React.FC<BFViewerProps> = ({
             ? '#ffffff'
             : '#f87171'
           : maskTarget === 'excluded'
-            ? isColorMap
+            ? isColorMap && colormap !== 'gray'
               ? '#e2e8f0'
               : '#fbbf24'
             : isColorMap
-              ? '#ffe600'
+              ? mapOverlay.fgHex
               : '#4ade80';
       ctx.lineWidth = Math.max(1.3 / scale, 0.9);
       ctx.beginPath();

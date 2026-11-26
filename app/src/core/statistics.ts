@@ -255,3 +255,182 @@ export function computeSliceFlags(input: FlagInputs): SliceFlag[] {
 
   return flags;
 }
+
+export type TTestVariant = 'student' | 'welch';
+export type SignificanceLevel = 'ns' | '*' | '**' | '***' | '****';
+
+export interface TwoSampleTTestResult {
+  variant: TTestVariant;
+  t: number;
+  df: number;
+  pValue: number;
+  diffMean: number; // groupA.mean - groupB.mean
+  se: number;
+  significance: SignificanceLevel;
+}
+
+const LANCZOS_COEFFS = [
+  0.99999999999980993,
+  676.5203681218851,
+  -1259.1392167224028,
+  771.32342877765313,
+  -176.61502916214059,
+  12.507343278686905,
+  -0.13857109526572012,
+  9.9843695780195716e-6,
+  1.5056327351493116e-7,
+];
+
+function logGamma(z: number): number {
+  if (z < 0.5) {
+    return Math.log(Math.PI / Math.sin(Math.PI * z)) - logGamma(1 - z);
+  }
+  const zm1 = z - 1;
+  let x = LANCZOS_COEFFS[0]!;
+  for (let i = 1; i < LANCZOS_COEFFS.length; i++) {
+    x += LANCZOS_COEFFS[i]! / (zm1 + i);
+  }
+  const t = zm1 + 7.5;
+  return 0.5 * Math.log(2 * Math.PI) + (zm1 + 0.5) * Math.log(t) - t + Math.log(x);
+}
+
+function betacf(a: number, b: number, x: number): number {
+  const MAXIT = 200;
+  const EPS = 3e-12;
+  const FPMIN = 1e-300;
+
+  const qab = a + b;
+  const qap = a + 1;
+  const qam = a - 1;
+
+  let c = 1;
+  let d = 1 - (qab * x) / qap;
+  if (Math.abs(d) < FPMIN) d = FPMIN;
+  d = 1 / d;
+  let h = d;
+
+  for (let m = 1; m <= MAXIT; m++) {
+    const m2 = 2 * m;
+    let aa = (m * (b - m) * x) / ((qam + m2) * (a + m2));
+    d = 1 + aa * d;
+    if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = 1 + aa / c;
+    if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d;
+    h *= d * c;
+
+    aa = (-(a + m) * (qab + m) * x) / ((a + m2) * (qap + m2));
+    d = 1 + aa * d;
+    if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = 1 + aa / c;
+    if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d;
+    const del = d * c;
+    h *= del;
+    if (Math.abs(del - 1) < EPS) break;
+  }
+
+  return h;
+}
+
+function regularizedIncompleteBeta(x: number, a: number, b: number): number {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const bt = Math.exp(
+    logGamma(a + b) - logGamma(a) - logGamma(b) + a * Math.log(x) + b * Math.log(1 - x),
+  );
+  if (x < (a + 1) / (a + b + 2)) {
+    return (bt * betacf(a, b, x)) / a;
+  }
+  return 1 - (bt * betacf(b, a, 1 - x)) / b;
+}
+
+/**
+ * Exact two-tailed p-value for a Student's t-statistic with df > 0 degrees of freedom.
+ */
+export function studentTTwoTailedPValue(t: number, df: number): number {
+  if (!Number.isFinite(df) || df <= 0 || Number.isNaN(t)) return Number.NaN;
+  if (!Number.isFinite(t)) return 0;
+  if (t === 0) return 1;
+  const x = df / (df + t * t);
+  const p = regularizedIncompleteBeta(x, df / 2, 0.5);
+  return Math.max(0, Math.min(1, p));
+}
+
+export function pValueToSignificance(p: number): SignificanceLevel {
+  if (!Number.isFinite(p) || p >= 0.05) return 'ns';
+  if (p < 0.0001) return '****';
+  if (p < 0.001) return '***';
+  if (p < 0.01) return '**';
+  return '*';
+}
+
+export function formatPValue(p: number): string {
+  if (!Number.isFinite(p)) return '—';
+  if (p < 1e-16) return '< 1e-16';
+  if (p < 1e-4) return p.toExponential(2);
+  if (p < 0.1) return p.toFixed(4);
+  return p.toFixed(3);
+}
+
+/**
+ * Computes a two-sample two-tailed independent t-test (classic pooled Student's t-test
+ * or Welch's unequal-variance t-test) from per-region summary statistics (ddof = 1 SD).
+ * Returns null if either group has N < 2 or non-finite mean/SD.
+ */
+export function computeTwoSampleTTest(
+  groupA: RegionStats | null | undefined,
+  groupB: RegionStats | null | undefined,
+  variant: TTestVariant = 'student',
+): TwoSampleTTestResult | null {
+  if (!groupA || !groupB) return null;
+  if (groupA.n < 2 || groupB.n < 2) return null;
+  if (
+    !Number.isFinite(groupA.mean) ||
+    !Number.isFinite(groupB.mean) ||
+    !Number.isFinite(groupA.sd) ||
+    !Number.isFinite(groupB.sd)
+  ) {
+    return null;
+  }
+
+  const n1 = groupA.n;
+  const n2 = groupB.n;
+  const var1 = groupA.sd * groupA.sd;
+  const var2 = groupB.sd * groupB.sd;
+  const diffMean = groupA.mean - groupB.mean;
+
+  let df: number;
+  let se: number;
+
+  if (variant === 'student') {
+    df = n1 + n2 - 2;
+    const pooledVar = ((n1 - 1) * var1 + (n2 - 1) * var2) / df;
+    se = Math.sqrt(pooledVar * (1 / n1 + 1 / n2));
+  } else {
+    const v1 = var1 / n1;
+    const v2 = var2 / n2;
+    const sumV = v1 + v2;
+    se = Math.sqrt(sumV);
+    const denom = (v1 * v1) / (n1 - 1) + (v2 * v2) / (n2 - 1);
+    df = denom > 0 ? (sumV * sumV) / denom : n1 + n2 - 2;
+  }
+
+  let t: number;
+  if (se === 0) {
+    t = diffMean === 0 ? 0 : Math.sign(diffMean) * Number.POSITIVE_INFINITY;
+  } else {
+    t = diffMean / se;
+  }
+
+  const pValue = studentTTwoTailedPValue(t, df);
+  return {
+    variant,
+    t,
+    df,
+    pValue,
+    diffMean,
+    se,
+    significance: pValueToSignificance(pValue),
+  };
+}

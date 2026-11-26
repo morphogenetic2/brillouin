@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { buildBatchPlan } from '../src/core/batch';
 import {
+  COLORMAP_OPTIONS,
+  colormapCssGradient,
+  getColormapOverlayStyle,
+  sampleColormap,
+} from '../src/core/colormaps';
+import {
   classifyCells,
   classifyCellsBilinear,
   computeBilinearDownsampledMask,
@@ -29,6 +35,9 @@ import {
   computeBoxPlotStats,
   computeRegionParamStats,
   computeSliceFlags,
+  computeTwoSampleTTest,
+  formatPValue,
+  studentTTwoTailedPValue,
 } from '../src/core/statistics';
 import { DEFAULT_SLICE_SETTINGS, RegionCode, type MaskOp } from '../src/core/types';
 import { buildOpsFromMapCutoff, buildVoxelVolume } from '../src/core/voxel3d';
@@ -398,6 +407,55 @@ describe('statistics and flags', () => {
     });
     expect(flagsAllBg).toEqual([]);
   });
+
+  it('computes accurate Student and Welch two-sample t-tests and two-tailed p-values', () => {
+    // Exact Student's t critical points (two-tailed alpha = 0.05 / 0.01 / 0.5)
+    expect(studentTTwoTailedPValue(0, 10)).toBe(1);
+    expect(studentTTwoTailedPValue(1, 1)).toBeCloseTo(0.5, 10);
+    expect(studentTTwoTailedPValue(12.7062047364, 1)).toBeCloseTo(0.05, 8);
+    expect(studentTTwoTailedPValue(4.3026527299, 2)).toBeCloseTo(0.05, 8);
+    expect(studentTTwoTailedPValue(2.22813885196, 10)).toBeCloseTo(0.05, 8);
+    expect(studentTTwoTailedPValue(3.169272667, 10)).toBeCloseTo(0.01, 8);
+    expect(studentTTwoTailedPValue(1.983971518, 100)).toBeCloseTo(0.05, 8);
+
+    // Classic equal-variance two-sample test: [10,12,14,16] vs [20,22,24,26]
+    const sd = Math.sqrt(20 / 3);
+    const fg = { n: 4, nExcluded: 0, mean: 13, sd };
+    const bg = { n: 4, nExcluded: 0, mean: 23, sd };
+    const resStudent = computeTwoSampleTTest(fg, bg, 'student');
+    expect(resStudent).not.toBeNull();
+    expect(resStudent!.df).toBe(6);
+    expect(resStudent!.diffMean).toBeCloseTo(-10, 10);
+    expect(resStudent!.t).toBeCloseTo(-Math.sqrt(30), 10);
+    expect(resStudent!.pValue).toBeCloseTo(0.0015482, 5);
+    expect(resStudent!.significance).toBe('**');
+
+    // Unequal variances: Welch df < Student df
+    const fgUnequal = { n: 10, nExcluded: 0, mean: 6.35, sd: 0.12 };
+    const bgUnequal = { n: 30, nExcluded: 0, mean: 6.15, sd: 0.02 };
+    const resWelch = computeTwoSampleTTest(fgUnequal, bgUnequal, 'welch');
+    expect(resWelch).not.toBeNull();
+    expect(resWelch!.df).toBeLessThan(12);
+    expect(resWelch!.df).toBeGreaterThan(9);
+    expect(resWelch!.t).toBeCloseTo(5.246, 2);
+    expect(resWelch!.pValue).toBeLessThan(0.001);
+    expect(resWelch!.significance).toBe('***');
+
+    // Insufficient N returns null
+    expect(
+      computeTwoSampleTTest(
+        { n: 1, nExcluded: 0, mean: 6.2, sd: Number.NaN },
+        bg,
+        'student',
+      ),
+    ).toBeNull();
+
+    // Formatting helper
+    expect(formatPValue(0.4123)).toBe('0.412');
+    expect(formatPValue(0.02346)).toBe('0.0235');
+    expect(formatPValue(3.4e-6)).toBe('3.40e-6');
+    expect(formatPValue(0)).toBe('< 1e-16');
+  });
 });
 
 describe('exports, batch plan, and session', () => {
@@ -567,5 +625,38 @@ describe('exports, batch plan, and session', () => {
     );
     expect(Array.from(highCov).map((v) => Math.round(v))).toEqual([0, 1, 0, 1]);
     expect(Array.from(lowCov).map((v) => Math.round(v))).toEqual([1, 0, 1, 0]);
+  });
+
+  it('samples all perceptual colormaps cleanly and picks contrast-aware overlays', () => {
+    expect(COLORMAP_OPTIONS.map((o) => o.value)).toEqual([
+      'viridis',
+      'inferno',
+      'magma',
+      'plasma',
+      'cividis',
+      'rocket',
+      'turbo',
+      'gray',
+    ]);
+
+    for (const opt of COLORMAP_OPTIONS) {
+      const c0 = sampleColormap(opt.value, 0);
+      const cMid = sampleColormap(opt.value, 0.5);
+      const c1 = sampleColormap(opt.value, 1);
+      for (const rgb of [c0, cMid, c1]) {
+        expect(rgb).toHaveLength(3);
+        for (const ch of rgb) {
+          expect(ch).toBeGreaterThanOrEqual(0);
+          expect(ch).toBeLessThanOrEqual(255);
+        }
+      }
+      expect(colormapCssGradient(opt.value)).toContain('linear-gradient(90deg,');
+    }
+
+    expect(getColormapOverlayStyle('inferno').useGreenBlue).toBe(true);
+    expect(getColormapOverlayStyle('rocket').useGreenBlue).toBe(true);
+    expect(getColormapOverlayStyle('gray').useGreenBlue).toBe(true);
+    expect(getColormapOverlayStyle('viridis').useGreenBlue).toBe(false);
+    expect(getColormapOverlayStyle('cividis').useGreenBlue).toBe(false);
   });
 });

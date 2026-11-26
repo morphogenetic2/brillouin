@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { colormapCssGradient, sampleColormap } from '../core/colormaps';
+import { COLORMAP_OPTIONS, colormapCssGradient, sampleColormap } from '../core/colormaps';
 import { RegionCode, type ColormapName, type ParameterKey } from '../core/types';
 import {
   buildVoxelVolume,
@@ -1106,9 +1106,11 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
                       value={colormap}
                       onChange={(e) => setColormap(e.target.value as ColormapName)}
                     >
-                      <option value="viridis">Viridis</option>
-                      <option value="turbo">Turbo</option>
-                      <option value="gray">Grayscale (Perceptual)</option>
+                      {COLORMAP_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
                     </select>
                     <div
                       className="colorbar"

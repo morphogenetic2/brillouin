@@ -1,5 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { colormapCssGradient, sampleColormap } from '../core/colormaps';
+import {
+  COLORMAP_OPTIONS,
+  colormapCssGradient,
+  getColormapOverlayStyle,
+  sampleColormap,
+} from '../core/colormaps';
 import { RegionCode, type ColormapName, type GridGeometry, type ParameterKey } from '../core/types';
 
 interface SingleMapProps {
@@ -106,8 +111,9 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
       }
     }
 
-    // Borders: green/blue on perceptual grayscale; subtle white BG + haloed Magenta FG on Viridis & Turbo
+    // Colormap-aware borders: green/blue on warm & grayscale maps; white BG + haloed magenta FG on Viridis/Turbo/Cividis
     if (regions) {
+      const overlay = getColormapOverlayStyle(colormap);
       const drawBorder = (targetCode: number, stroke: string, widthPx: number) => {
         ctx.strokeStyle = stroke;
         ctx.lineWidth = widthPx;
@@ -138,9 +144,9 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
         ctx.stroke();
       };
       const baseW = Math.max(1.5, cellPx * 0.14);
-      drawBorder(RegionCode.Background, 'rgba(255, 255, 255, 0.45)', baseW * 0.8);
+      drawBorder(RegionCode.Background, overlay.bgBorderRgba, baseW * 0.85);
       drawBorder(RegionCode.Foreground, 'rgba(0, 0, 0, 0.9)', baseW * 1.9);
-      drawBorder(RegionCode.Foreground, '#ffe600', baseW);
+      drawBorder(RegionCode.Foreground, overlay.fgHex, baseW);
     }
   }, [data, geom, regions, colormap, hasRange, minVal, maxVal, mapSizePx]);
 
@@ -157,8 +163,10 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
     return { i, j };
   };
 
+  const canMaximize = Boolean(data && geom);
+
   return (
-    <div className="param-map-card">
+    <div className={`param-map-card${isMaximized ? ' maximized' : ''}`}>
       <div className="param-map-header">
         <div style={{ fontWeight: 600, fontSize: 12 }}>
           {title} {unit && <span className="muted">({unit})</span>}
@@ -168,7 +176,7 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
           className={`icon-btn${isMaximized ? ' active' : ''}`}
           aria-label={`Maximize ${title} map`}
           title={isMaximized ? `Return to Brightfield` : `Show ${title} map in main viewer`}
-          disabled={!data || !geom}
+          disabled={!canMaximize}
           onClick={() => onMaximize(paramKey)}
         >
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -184,9 +192,18 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
       </div>
       <canvas
         ref={canvasRef}
-        className="param-map-canvas"
+        className={`param-map-canvas${canMaximize ? ' clickable' : ''}`}
         style={widthStyle}
-        title="Right-click for options"
+        title={
+          canMaximize
+            ? isMaximized
+              ? 'Double-click to return to Brightfield • Right-click for options'
+              : `Double-click to show ${title} map in main viewer • Right-click for options`
+            : 'Right-click for options'
+        }
+        onDoubleClick={() => {
+          if (canMaximize) onMaximize(paramKey);
+        }}
         onContextMenu={(e) => {
           e.preventDefault();
           const cell = eventToCell(e);
@@ -304,9 +321,11 @@ export const ParameterMaps: React.FC<ParameterMapsProps> = ({
             value={colormap}
             onChange={(e) => onChangeColormap(e.target.value as ColormapName)}
           >
-            <option value="viridis">Viridis</option>
-            <option value="turbo">Turbo</option>
-            <option value="gray">Grayscale (Perceptual)</option>
+            {COLORMAP_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
           </select>
         </div>
       </div>

@@ -30,7 +30,15 @@ export type ObjectPolarity = 'dark' | 'bright';
 export type MaskTarget = 'foreground' | 'excluded';
 export type MaskDownsampleMode = 'coverage' | 'fiji-bilinear';
 export type ThresholdSource = 'brightfield' | ParameterKey;
-export type ColormapName = 'viridis' | 'turbo' | 'gray';
+export type ColormapName =
+  | 'viridis'
+  | 'inferno'
+  | 'magma'
+  | 'plasma'
+  | 'cividis'
+  | 'rocket'
+  | 'turbo'
+  | 'gray';
 
 export interface Point {
   x: number;

@@ -1,8 +1,14 @@
-import React from 'react';
-import type { BoxPlotStats, ParameterKey, SliceBoxPlots } from '../core/types';
+import React, { useMemo, useState } from 'react';
+import {
+  computeTwoSampleTTest,
+  formatPValue,
+  type TTestVariant,
+} from '../core/statistics';
+import type { BoxPlotStats, ParameterKey, SliceBoxPlots, SliceStats } from '../core/types';
 
 interface BoxPlotProps {
   boxPlots: SliceBoxPlots | null;
+  stats: SliceStats | null;
   selectedParam: ParameterKey;
   onSelectParam: (p: ParameterKey) => void;
 }
@@ -13,11 +19,32 @@ const PARAM_LABELS: Record<ParameterKey, string> = {
   amplitude: 'Amplitude (a.u.)',
 };
 
-export const BoxPlot: React.FC<BoxPlotProps> = ({ boxPlots, selectedParam, onSelectParam }) => {
+const PARAM_UNITS: Record<ParameterKey, string> = {
+  shift: 'GHz',
+  fwhm: 'GHz',
+  amplitude: 'a.u.',
+};
+
+export const BoxPlot: React.FC<BoxPlotProps> = ({
+  boxPlots,
+  stats,
+  selectedParam,
+  onSelectParam,
+}) => {
+  const [tTestVariant, setTTestVariant] = useState<TTestVariant>('student');
+
   const fg = boxPlots ? boxPlots[selectedParam].foreground : null;
   const bg = boxPlots ? boxPlots[selectedParam].background : null;
   const ex = boxPlots ? boxPlots[selectedParam].excluded : null;
   const showEx = Boolean(ex && ex.n > 0);
+
+  const fgStats = stats ? stats.foreground[selectedParam] : null;
+  const bgStats = stats ? stats.background[selectedParam] : null;
+
+  const tTest = useMemo(
+    () => computeTwoSampleTTest(fgStats, bgStats, tTestVariant),
+    [fgStats, bgStats, tTestVariant],
+  );
 
   const vals: number[] = [];
   for (const s of [fg, bg, showEx ? ex : null]) {
@@ -39,60 +66,64 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({ boxPlots, selectedParam, onSel
   }
 
   const w = 360;
-  const h = 210;
+  const h = 224;
   const padL = 56;
   const padR = 20;
-  const padT = 16;
+  const padT = tTest ? 32 : 16;
   const padB = 38;
   const plotH = h - padT - padB;
 
   const yToPx = (v: number) => padT + ((yMax - v) / (yMax - yMin)) * plotH;
 
-  const renderBox = (stats: BoxPlotStats | null, cx: number, color: string, label: string) => {
+  const fgX = padL + (w - padL - padR) * (showEx ? 0.2 : 0.3);
+  const bgX = padL + (w - padL - padR) * (showEx ? 0.5 : 0.7);
+  const exX = padL + (w - padL - padR) * 0.8;
+
+  const renderBox = (box: BoxPlotStats | null, cx: number, color: string, label: string) => {
     const boxW = 46;
     return (
       <g>
-        {stats && stats.n > 0 && (
+        {box && box.n > 0 && (
           <>
             {/* Whiskers */}
             <line
               x1={cx}
-              y1={yToPx(stats.whiskerLow)}
+              y1={yToPx(box.whiskerLow)}
               x2={cx}
-              y2={yToPx(stats.q1)}
+              y2={yToPx(box.q1)}
               stroke={color}
               strokeWidth={1.6}
             />
             <line
               x1={cx}
-              y1={yToPx(stats.q3)}
+              y1={yToPx(box.q3)}
               x2={cx}
-              y2={yToPx(stats.whiskerHigh)}
+              y2={yToPx(box.whiskerHigh)}
               stroke={color}
               strokeWidth={1.6}
             />
             <line
               x1={cx - 12}
-              y1={yToPx(stats.whiskerLow)}
+              y1={yToPx(box.whiskerLow)}
               x2={cx + 12}
-              y2={yToPx(stats.whiskerLow)}
+              y2={yToPx(box.whiskerLow)}
               stroke={color}
               strokeWidth={1.6}
             />
             <line
               x1={cx - 12}
-              y1={yToPx(stats.whiskerHigh)}
+              y1={yToPx(box.whiskerHigh)}
               x2={cx + 12}
-              y2={yToPx(stats.whiskerHigh)}
+              y2={yToPx(box.whiskerHigh)}
               stroke={color}
               strokeWidth={1.6}
             />
             {/* Q1-Q3 Box */}
             <rect
               x={cx - boxW / 2}
-              y={yToPx(stats.q3)}
+              y={yToPx(box.q3)}
               width={boxW}
-              height={Math.max(2, yToPx(stats.q1) - yToPx(stats.q3))}
+              height={Math.max(2, yToPx(box.q1) - yToPx(box.q3))}
               fill={color}
               fillOpacity={0.22}
               stroke={color}
@@ -102,14 +133,14 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({ boxPlots, selectedParam, onSel
             {/* Median */}
             <line
               x1={cx - boxW / 2}
-              y1={yToPx(stats.median)}
+              y1={yToPx(box.median)}
               x2={cx + boxW / 2}
-              y2={yToPx(stats.median)}
+              y2={yToPx(box.median)}
               stroke={color}
               strokeWidth={3}
             />
             {/* Outliers */}
-            {stats.outliers.map((o, idx) => (
+            {box.outliers.map((o, idx) => (
               <circle
                 key={idx}
                 cx={cx}
@@ -133,13 +164,15 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({ boxPlots, selectedParam, onSel
           {label}
         </text>
         <text x={cx} y={h - 6} textAnchor="middle" fill="#94a3b8" fontSize={10} className="mono">
-          N = {stats ? stats.n : 0}
+          N = {box ? box.n : 0}
         </text>
       </g>
     );
   };
 
   const ticks = 4;
+  const isSignificant = Boolean(tTest && tTest.pValue < 0.05);
+  const diffDigits = selectedParam === 'amplitude' ? 2 : 4;
 
   return (
     <div className="panel">
@@ -156,54 +189,162 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({ boxPlots, selectedParam, onSel
         </select>
       </div>
 
-      <svg
-        viewBox={`0 0 ${w} ${h}`}
-        style={{ width: '100%', height: 210, background: '#0b1220', borderRadius: 5 }}
-      >
-        {/* Grid lines & Y axis labels */}
-        {Array.from({ length: ticks + 1 }, (_, i) => {
-          const frac = i / ticks;
-          const v = yMax - frac * (yMax - yMin);
-          const y = padT + frac * plotH;
-          return (
-            <g key={i}>
-              <line x1={padL} y1={y} x2={w - padR} y2={y} stroke="#1e293b" strokeWidth={1} />
+      <div className="boxplot-with-ttest">
+        <svg
+          viewBox={`0 0 ${w} ${h}`}
+          className="boxplot-svg"
+          style={{ background: '#0b1220', borderRadius: 5 }}
+        >
+          {/* Grid lines & Y axis labels */}
+          {Array.from({ length: ticks + 1 }, (_, i) => {
+            const frac = i / ticks;
+            const v = yMax - frac * (yMax - yMin);
+            const y = padT + frac * plotH;
+            return (
+              <g key={i}>
+                <line x1={padL} y1={y} x2={w - padR} y2={y} stroke="#1e293b" strokeWidth={1} />
+                <text
+                  x={padL - 6}
+                  y={y + 3}
+                  textAnchor="end"
+                  fill="#94a3b8"
+                  fontSize={10}
+                  className="mono"
+                >
+                  {hasData ? v.toFixed(selectedParam === 'amplitude' ? 0 : 3) : '—'}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Y axis line */}
+          <line x1={padL} y1={padT} x2={padL} y2={h - padB} stroke="#334155" strokeWidth={1} />
+
+          {/* FG vs BG significance bracket */}
+          {hasData && tTest && (
+            <g>
+              <path
+                d={`M ${fgX} 24 V 19 H ${bgX} V 24`}
+                fill="none"
+                stroke={isSignificant ? '#38bdf8' : '#64748b'}
+                strokeWidth={1.3}
+              />
               <text
-                x={padL - 6}
-                y={y + 3}
-                textAnchor="end"
-                fill="#94a3b8"
+                x={(fgX + bgX) / 2}
+                y={14}
+                textAnchor="middle"
+                fill={isSignificant ? '#7dd3fc' : '#94a3b8'}
                 fontSize={10}
+                fontWeight={600}
                 className="mono"
               >
-                {hasData ? v.toFixed(selectedParam === 'amplitude' ? 0 : 3) : '—'}
+                {tTest.significance}
               </text>
             </g>
-          );
-        })}
+          )}
 
-        {/* Y axis line */}
-        <line x1={padL} y1={padT} x2={padL} y2={h - padB} stroke="#334155" strokeWidth={1} />
+          {hasData ? (
+            showEx ? (
+              <>
+                {renderBox(fg, fgX, '#22c55e', 'Foreground')}
+                {renderBox(bg, bgX, '#3b82f6', 'Background')}
+                {renderBox(ex, exX, '#f59e0b', 'Excluded')}
+              </>
+            ) : (
+              <>
+                {renderBox(fg, fgX, '#22c55e', 'Foreground')}
+                {renderBox(bg, bgX, '#3b82f6', 'Background')}
+              </>
+            )
+          ) : (
+            <text x={w / 2} y={h / 2} textAnchor="middle" fill="#64748b" fontSize={12}>
+              No data for {PARAM_LABELS[selectedParam]}
+            </text>
+          )}
+        </svg>
 
-        {hasData ? (
-          showEx ? (
+        <div className="ttest-card" aria-label="Student's t-test results">
+          <div className="ttest-header">
+            <span className="ttest-title">
+              {tTestVariant === 'student' ? "Student's t-test" : "Welch's t-test"}
+            </span>
+            <div className="ttest-variant-toggle" role="group" aria-label="t-test variance assumption">
+              <button
+                type="button"
+                className={`small${tTestVariant === 'student' ? ' active' : ''}`}
+                title="Two-sample Student's t-test (pooled variance)"
+                onClick={() => setTTestVariant('student')}
+              >
+                Student
+              </button>
+              <button
+                type="button"
+                className={`small${tTestVariant === 'welch' ? ' active' : ''}`}
+                title="Two-sample Welch's t-test (unequal variances)"
+                onClick={() => setTTestVariant('welch')}
+              >
+                Welch
+              </button>
+            </div>
+          </div>
+
+          <div className="ttest-subtitle">
+            <span style={{ color: 'var(--fg-color)', fontWeight: 600 }}>FG</span>
+            <span className="muted"> vs </span>
+            <span style={{ color: 'var(--bg-color)', fontWeight: 600 }}>BG</span>
+            <span className="muted"> • two-tailed</span>
+          </div>
+
+          {tTest ? (
             <>
-              {renderBox(fg, padL + (w - padL - padR) * 0.2, '#22c55e', 'Foreground')}
-              {renderBox(bg, padL + (w - padL - padR) * 0.5, '#3b82f6', 'Background')}
-              {renderBox(ex, padL + (w - padL - padR) * 0.8, '#f59e0b', 'Excluded')}
+              <div className="ttest-pvalue-box">
+                <div className="ttest-pvalue-label">p-value</div>
+                <div className="ttest-pvalue-row">
+                  <span
+                    className={`ttest-pvalue-val mono${isSignificant ? ' sig' : ''}`}
+                    title={`Exact p = ${tTest.pValue}`}
+                  >
+                    {formatPValue(tTest.pValue)}
+                  </span>
+                  <span className={`ttest-sig-pill${isSignificant ? ' sig' : ''}`}>
+                    {tTest.significance}
+                  </span>
+                </div>
+              </div>
+
+              <dl className="ttest-metrics mono">
+                <div>
+                  <dt>t</dt>
+                  <dd>
+                    {Number.isFinite(tTest.t)
+                      ? tTest.t.toFixed(3)
+                      : tTest.t > 0
+                        ? '+∞'
+                        : '−∞'}
+                  </dd>
+                </div>
+                <div>
+                  <dt>df</dt>
+                  <dd>
+                    {tTestVariant === 'student' ? Math.round(tTest.df) : tTest.df.toFixed(1)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Δ Mean</dt>
+                  <dd title={`FG − BG (${PARAM_UNITS[selectedParam]})`}>
+                    {tTest.diffMean >= 0 ? '+' : ''}
+                    {tTest.diffMean.toFixed(diffDigits)}
+                  </dd>
+                </div>
+              </dl>
             </>
           ) : (
-            <>
-              {renderBox(fg, padL + (w - padL - padR) * 0.3, '#22c55e', 'Foreground')}
-              {renderBox(bg, padL + (w - padL - padR) * 0.7, '#3b82f6', 'Background')}
-            </>
-          )
-        ) : (
-          <text x={w / 2} y={h / 2} textAnchor="middle" fill="#64748b" fontSize={12}>
-            No data for {PARAM_LABELS[selectedParam]}
-          </text>
-        )}
-      </svg>
+            <div className="ttest-empty muted">
+              Need N ≥ 2 finite points in both FG and BG.
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 };

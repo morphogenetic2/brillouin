@@ -114,6 +114,7 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
 
       <BoxPlot
         boxPlots={boxPlots}
+        stats={stats}
         selectedParam={boxPlotParam}
         onSelectParam={onChangeBoxPlotParam}
       />
