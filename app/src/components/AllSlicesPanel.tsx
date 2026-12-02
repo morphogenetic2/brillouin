@@ -13,7 +13,13 @@ export interface SummarySliceRow {
 interface AllSlicesPanelProps {
   slices: readonly SummarySliceRow[];
   selectedSliceId: string | null;
-  onSelectSlice: (id: string) => void;
+  selectedSliceIds?: ReadonlySet<string>;
+  onSelectSlice: (
+    id: string,
+    e?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean },
+    orderedIds?: readonly string[],
+  ) => void;
+  onContextMenuSlice?: (e: React.MouseEvent, id: string) => void;
 }
 
 type BandMode = 'none' | 'sd' | 'ci95';
@@ -249,7 +255,9 @@ const ZPlot: React.FC<{
 export const AllSlicesPanel: React.FC<AllSlicesPanelProps> = ({
   slices,
   selectedSliceId,
+  selectedSliceIds,
   onSelectSlice,
+  onContextMenuSlice,
 }) => {
   const [sortBy, setSortBy] = useState<'time' | 'z'>('time');
   const [sortAsc, setSortAsc] = useState(true);
@@ -259,11 +267,14 @@ export const AllSlicesPanel: React.FC<AllSlicesPanelProps> = ({
     arr.sort((a, b) => {
       let cmp = 0;
       if (sortBy === 'time') {
-        cmp = a.timestampMs - b.timestampMs || a.suffix - b.suffix || a.id.localeCompare(b.id);
+        const tCmp =
+          a.timestampMs === b.timestampMs ? 0 : a.timestampMs - b.timestampMs;
+        cmp = tCmp || a.suffix - b.suffix || a.id.localeCompare(b.id);
       } else {
         const za = a.zAbs ?? Number.POSITIVE_INFINITY;
         const zb = b.zAbs ?? Number.POSITIVE_INFINITY;
-        cmp = za - zb;
+        const zCmp = za === zb ? 0 : za - zb;
+        cmp = zCmp || a.id.localeCompare(b.id);
       }
       return sortAsc ? cmp : -cmp;
     });
@@ -316,26 +327,49 @@ export const AllSlicesPanel: React.FC<AllSlicesPanelProps> = ({
             </tr>
           </thead>
           <tbody>
-            {sorted.map((s) => (
-              <tr
-                key={s.id}
-                onClick={() => onSelectSlice(s.id)}
-                style={{
-                  cursor: 'pointer',
-                  background: s.id === selectedSliceId ? 'rgba(56, 189, 248, 0.12)' : undefined,
-                }}
-              >
-                <td className="mono">{s.id}</td>
-                <td className="mono">{s.zAbs !== null ? s.zAbs.toFixed(2) : '—'}</td>
-                <td>
-                  <span className={`pill pill-${s.status}`}>{s.status}</span>
-                </td>
-                <td className="mono">{s.stats ? s.stats.foreground.shift.n : '—'}</td>
-                <td className="mono">{s.stats ? s.stats.background.shift.n : '—'}</td>
-                <td className="mono">{fmt(s.stats?.foreground.shift.mean)}</td>
-                <td className="mono">{fmt(s.stats?.background.shift.mean)}</td>
-              </tr>
-            ))}
+            {sorted.map((s) => {
+              const isActive = s.id === selectedSliceId;
+              const isMulti = selectedSliceIds?.has(s.id) ?? false;
+              return (
+                <tr
+                  key={s.id}
+                  onMouseDown={(e) => {
+                    if (e.shiftKey) e.preventDefault();
+                  }}
+                  onClick={(e) =>
+                    onSelectSlice(
+                      s.id,
+                      e,
+                      sorted.map((r) => r.id),
+                    )
+                  }
+                  onContextMenu={(e) => {
+                    if (!onContextMenuSlice) return;
+                    e.preventDefault();
+                    onContextMenuSlice(e, s.id);
+                  }}
+                  style={{
+                    cursor: 'pointer',
+                    userSelect: 'none',
+                    background: isActive
+                      ? 'rgba(56, 189, 248, 0.2)'
+                      : isMulti
+                        ? 'rgba(56, 189, 248, 0.1)'
+                        : undefined,
+                  }}
+                >
+                  <td className="mono">{s.id}</td>
+                  <td className="mono">{s.zAbs !== null ? s.zAbs.toFixed(2) : '—'}</td>
+                  <td>
+                    <span className={`pill pill-${s.status}`}>{s.status}</span>
+                  </td>
+                  <td className="mono">{s.stats ? s.stats.foreground.shift.n : '—'}</td>
+                  <td className="mono">{s.stats ? s.stats.background.shift.n : '—'}</td>
+                  <td className="mono">{fmt(s.stats?.foreground.shift.mean)}</td>
+                  <td className="mono">{fmt(s.stats?.background.shift.mean)}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

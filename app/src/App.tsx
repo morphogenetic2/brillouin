@@ -2,10 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildBatchPlan } from './core/batch';
 import { buildCellsCsv, buildResultsCsv } from './core/exports';
 import { checkScaleAgreement } from './core/frontPanel';
-import { frameAtFitCentre, validateFrameCentre } from './core/geometry';
+import { computeAutoFitCentreFrame, frameAtFitCentre, validateFrameCentre } from './core/geometry';
 import {
   getLastThreshold,
   getLastThresholdForSource,
+  updateLastThresholdPolarity,
   upsertMapThresholdOp,
   upsertThresholdOp,
 } from './core/maskOps';
@@ -72,13 +73,17 @@ interface SliceRecord {
   xAbs: number | null;
   yAbs: number | null;
   zAbs: number | null;
+  hasBfImage: boolean;
   hasFrontPanel: boolean;
   // Raw loaded data
   width: number;
   height: number;
   bfRgba: Uint8ClampedArray;
+  inpaintedGray: Uint8Array;
   detectedFrame: FrameRect | null;
+  defaultFrame: FrameRect | null;
   frame: FrameRect | null;
+  frameManuallyEdited: boolean;
   fitCenterX: number | null;
   fitCenterY: number | null;
   laserWavelengthNm: number | null;
@@ -90,6 +95,7 @@ interface SliceRecord {
   xValuesMm: number[];
   yValuesMm: number[];
   maps: Record<ParameterKey, Float64Array>;
+  mapRanges: Record<ParameterKey, { min: number; max: number } | null>;
   scaleInfo: ScaleInfo;
   // Segmentation & history
   ops: MaskOp[];
@@ -110,22 +116,25 @@ interface SliceRecord {
   otsuThreshold: number | null;
   foregroundMask: Uint8Array | null;
   excludeMask: Uint8Array | null;
+  maskWidth: number;
+  maskHeight: number;
   lastError: string | null;
   analyzing: boolean;
 }
 
-function deriveFlagsAndStatus(slice: SliceRecord): { flags: SliceFlag[]; status: SliceStatus } {
-  const centreOk = slice.frame
-    ? validateFrameCentre(slice.frame, slice.fitCenterX, slice.fitCenterY)
-    : true;
-  const scaleMismatch = !checkScaleAgreement(
-    slice.scaleInfo.effectivePxPerMm,
-    slice.frame,
-    slice.stepMm,
-    slice.N,
-  );
+function deriveFlagsAndStatus(
+  slice: SliceRecord,
+  mapOnly: boolean,
+): { flags: SliceFlag[]; status: SliceStatus } {
+  const centreOk =
+    mapOnly || !slice.frame
+      ? true
+      : validateFrameCentre(slice.frame, slice.fitCenterX, slice.fitCenterY);
+  const scaleMismatch = mapOnly
+    ? false
+    : !checkScaleAgreement(slice.scaleInfo.effectivePxPerMm, slice.frame, slice.stepMm, slice.N);
   const flags = computeSliceFlags({
-    hasFrame: slice.frame !== null,
+    hasFrame: mapOnly ? true : slice.frame !== null,
     centreOk,
     hasFrontPanel: slice.hasFrontPanel,
     scaleSource: slice.scaleInfo.source,
@@ -158,6 +167,8 @@ export const App: React.FC = () => {
   const [slices, setSlices] = useState<SliceRecord[]>([]);
   const [skipped, setSkipped] = useState<SkippedFolder[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const selectionAnchorRef = useRef<string | null>(null);
 
   const [isLoadingFolder, setIsLoadingFolder] = useState(false);
   const [loadProgress, setLoadProgress] = useState<{ done: number; total: number } | null>(null);
@@ -173,6 +184,7 @@ export const App: React.FC = () => {
   const [eraseMode, setEraseMode] = useState(false);
   const [brushRadius, setBrushRadius] = useState(14);
   const [cropToScan, setCropToScan] = useState(true);
+  const [dismissBf, setDismissBf] = useState(false);
   const [showMask, setShowMask] = useState(false);
   const [showRegions, setShowRegions] = useState(true);
   const [showCentres, setShowCentres] = useState(false);
@@ -222,9 +234,17 @@ export const App: React.FC = () => {
     return 360;
   });
   const [isResizingViewer, setIsResizingViewer] = useState(false);
+  const splitterCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      splitterCleanupRef.current?.();
+    };
+  }, []);
 
   const handleSplitterPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    splitterCleanupRef.current?.();
     const startY = e.clientY;
     const startH = viewerHeight;
     setIsResizingViewer(true);
@@ -232,6 +252,12 @@ export const App: React.FC = () => {
     const onMove = (ev: PointerEvent) => {
       const next = Math.max(180, Math.min(760, Math.round(startH + (ev.clientY - startY))));
       setViewerHeight(next);
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      splitterCleanupRef.current = null;
     };
     const onUp = (ev: PointerEvent) => {
       const finalH = Math.max(180, Math.min(760, Math.round(startH + (ev.clientY - startY))));
@@ -242,21 +268,94 @@ export const App: React.FC = () => {
       } catch {
         // ignore
       }
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      cleanup();
+    };
+    const onCancel = () => {
+      setIsResizingViewer(false);
+      cleanup();
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    splitterCleanupRef.current = cleanup;
   };
 
   // Keep refs for latest values in async handlers
   const slicesRef = useRef<SliceRecord[]>(slices);
   slicesRef.current = slices;
+  const selectedIdRef = useRef<string | null>(selectedId);
+  selectedIdRef.current = selectedId;
+  const selectedIdsRef = useRef<Set<string>>(selectedIds);
+  selectedIdsRef.current = selectedIds;
+
+  const selectSingleSlice = useCallback((id: string | null) => {
+    setSelectedId(id);
+    setSelectedIds(id ? new Set([id]) : new Set());
+    selectionAnchorRef.current = id;
+  }, []);
+
+  const handleSelectSliceClick = useCallback(
+    (
+      id: string,
+      e?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean },
+      orderedIds?: readonly string[],
+    ) => {
+      const isCtrl = Boolean(e?.ctrlKey || e?.metaKey);
+      const isShift = Boolean(e?.shiftKey);
+      const order = orderedIds ?? slicesRef.current.map((s) => s.id);
+
+      if (isShift) {
+        const anchor = selectionAnchorRef.current ?? selectedIdRef.current ?? id;
+        const aIdx = order.indexOf(anchor);
+        const tIdx = order.indexOf(id);
+        if (aIdx !== -1 && tIdx !== -1) {
+          const lo = Math.min(aIdx, tIdx);
+          const hi = Math.max(aIdx, tIdx);
+          const next = isCtrl ? new Set(selectedIdsRef.current) : new Set<string>();
+          for (let k = lo; k <= hi; k++) {
+            next.add(order[k]!);
+          }
+          setSelectedIds(next);
+          setSelectedId(id);
+          if (!selectionAnchorRef.current) selectionAnchorRef.current = anchor;
+          return;
+        }
+      }
+
+      if (isCtrl) {
+        const next = new Set(selectedIdsRef.current);
+        if (next.has(id)) {
+          next.delete(id);
+          if (selectedIdRef.current === id && next.size > 0) {
+            const first = next.values().next().value as string;
+            setSelectedId(first);
+          }
+        } else {
+          next.add(id);
+          setSelectedId(id);
+          selectionAnchorRef.current = id;
+        }
+        setSelectedIds(next);
+        return;
+      }
+
+      selectSingleSlice(id);
+    },
+    [selectSingleSlice],
+  );
   const cropToScanRef = useRef(cropToScan);
   cropToScanRef.current = cropToScan;
-  const thresholdSource: ThresholdSource =
-    viewerParamMap && !forceSegmentBrightfield ? viewerParamMap : 'brightfield';
+  const dismissBfRef = useRef(dismissBf);
+  dismissBfRef.current = dismissBf;
+  const effectiveViewerParamMap: ParameterKey | null = dismissBf
+    ? (viewerParamMap ?? 'shift')
+    : viewerParamMap;
+  const thresholdSource: ThresholdSource = dismissBf
+    ? (viewerParamMap ?? 'shift')
+    : viewerParamMap && !forceSegmentBrightfield
+      ? viewerParamMap
+      : 'brightfield';
   const thresholdSourceRef = useRef<ThresholdSource>(thresholdSource);
   thresholdSourceRef.current = thresholdSource;
 
@@ -269,8 +368,24 @@ export const App: React.FC = () => {
 
   const toggleViewerParamMap = useCallback((param: ParameterKey) => {
     setViewerParamMap((cur) => {
+      if (dismissBfRef.current) {
+        setForceSegmentBrightfield(false);
+        return param;
+      }
       const next = cur === param ? null : param;
       if (next !== null) {
+        setForceSegmentBrightfield(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleDismissBf = useCallback(() => {
+    setDismissBf((prev) => {
+      const next = !prev;
+      dismissBfRef.current = next;
+      if (next) {
+        setViewerParamMap((cur) => cur ?? 'shift');
         setForceSegmentBrightfield(false);
       }
       return next;
@@ -310,30 +425,23 @@ export const App: React.FC = () => {
       ? slices[selectedIndex - 1]!
       : null;
 
-  // Global min/max ranges across all loaded slices for "Lock scale across stack"
+  // Global min/max ranges across all loaded slices (O(slices) using cached per-slice mapRanges)
   const stackRanges = useMemo(() => {
-    const computeRange = (param: ParameterKey): { min: number; max: number } | null => {
+    const combineRange = (param: ParameterKey): { min: number; max: number } | null => {
       let min = Number.POSITIVE_INFINITY;
       let max = Number.NEGATIVE_INFINITY;
       for (const s of slices) {
-        if (!s.geom) continue;
-        const data = s.maps[param];
-        for (let j = 0; j < s.geom.ny; j++) {
-          for (let i = 0; i < s.geom.nx; i++) {
-            const v = data[j * s.geom.N + i]!;
-            if (Number.isFinite(v)) {
-              if (v < min) min = v;
-              if (v > max) max = v;
-            }
-          }
-        }
+        const r = s.mapRanges[param];
+        if (!r) continue;
+        if (r.min < min) min = r.min;
+        if (r.max > max) max = r.max;
       }
       return Number.isFinite(min) && Number.isFinite(max) ? { min, max } : null;
     };
     return {
-      shift: computeRange('shift'),
-      fwhm: computeRange('fwhm'),
-      amplitude: computeRange('amplitude'),
+      shift: combineRange('shift'),
+      fwhm: combineRange('fwhm'),
+      amplitude: combineRange('amplitude'),
     };
   }, [slices]);
 
@@ -347,6 +455,26 @@ export const App: React.FC = () => {
     [],
   );
 
+  const ensureSliceHydrated = useCallback(async (sliceId: string) => {
+    const client = workerRef.current;
+    if (!client || client.hasSlice(sliceId)) return;
+    const s = slicesRef.current.find((x) => x.id === sliceId);
+    if (!s) return;
+    await client.hydrateSlice({
+      sliceId: s.id,
+      width: s.width,
+      height: s.height,
+      inpaintedGray: s.inpaintedGray,
+      N: s.N,
+      nx: s.nx,
+      ny: s.ny,
+      stepMm: s.stepMm,
+      shiftMap: s.maps.shift,
+      fwhmMap: s.maps.fwhm,
+      amplitudeMap: s.maps.amplitude,
+    });
+  }, []);
+
   const runAnalyzeForSlice = useCallback(
     async (
       sliceId: string,
@@ -359,6 +487,7 @@ export const App: React.FC = () => {
     ) => {
       updateSliceById(sliceId, (s) => ({ ...s, analyzing: true, lastError: null }));
       try {
+        await ensureSliceHydrated(sliceId);
         const res = await workerRef.current!.analyzeSlice({
           sliceId,
           frame,
@@ -368,6 +497,7 @@ export const App: React.FC = () => {
           cropHistogram: cropHist,
           histogramSource: thresholdSourceRef.current,
           returnMasks,
+          mapOnly: dismissBfRef.current,
         });
         if (!res) return; // coalesced / superseded
         updateSliceById(sliceId, (s) => ({
@@ -382,6 +512,8 @@ export const App: React.FC = () => {
           otsuThreshold: res.otsuThreshold ?? s.otsuThreshold,
           foregroundMask: res.foregroundMask ?? s.foregroundMask,
           excludeMask: res.excludeMask ?? s.excludeMask,
+          maskWidth: res.maskWidth,
+          maskHeight: res.maskHeight,
           analyzing: false,
           lastError: null,
         }));
@@ -394,8 +526,14 @@ export const App: React.FC = () => {
         }));
       }
     },
-    [updateSliceById],
+    [updateSliceById, ensureSliceHydrated],
   );
+
+  // Clear any in-progress histogram drag state when switching slices
+  useEffect(() => {
+    dragBaseOpsRef.current = null;
+    pendingPreviewRef.current = null;
+  }, [selectedId]);
 
   // Recompute histogram/mask when selecting a different slice, toggling cropToScan, or switching threshold source
   useEffect(() => {
@@ -412,6 +550,26 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, cropToScan, thresholdSource]);
 
+  // Re-analyze all loaded slices whenever "Dismiss BF image" (map-only mode) is toggled
+  useEffect(() => {
+    if (isLoadingFolder || slicesRef.current.length === 0) return;
+    const targets = slicesRef.current;
+    void (async () => {
+      for (const s of targets) {
+        await runAnalyzeForSlice(
+          s.id,
+          s.frame,
+          s.ops,
+          s.settings,
+          s.scaleInfo.effectivePxPerMm,
+          cropToScanRef.current,
+          s.id === selectedIdRef.current,
+        );
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dismissBf]);
+
   const loadInputFiles = async (fileList: FileList | InputFileItem[]) => {
     if (fileList.length === 0 || isBusy) return;
 
@@ -421,7 +579,7 @@ export const App: React.FC = () => {
 
     if (acquisitions.length === 0) {
       setSlices([]);
-      setSelectedId(null);
+      selectSingleSlice(null);
       return;
     }
 
@@ -432,6 +590,13 @@ export const App: React.FC = () => {
       await workerRef.current!.clearAll();
       const loaded: SliceRecord[] = [];
       let prevScale: number | null = null;
+      const hasAnyBf = acquisitions.some((a) => Boolean(a.files.bfImage));
+      const useMapOnly = !hasAnyBf ? true : dismissBfRef.current;
+      if (!hasAnyBf) {
+        dismissBfRef.current = true;
+        setDismissBf(true);
+        setActiveViewerParamMap('shift');
+      }
 
       for (let idx = 0; idx < acquisitions.length; idx++) {
         const acq: DiscoveredAcquisition = acquisitions[idx]!;
@@ -442,7 +607,7 @@ export const App: React.FC = () => {
             acq.files.amplitudeMap.text(),
             acq.files.scanTable.text(),
             acq.files.fitParams.text(),
-            acq.files.bfImage.arrayBuffer(),
+            acq.files.bfImage ? acq.files.bfImage.arrayBuffer() : Promise.resolve(undefined),
             acq.files.frontPanel ? acq.files.frontPanel.arrayBuffer() : Promise.resolve(undefined),
           ]);
 
@@ -468,15 +633,33 @@ export const App: React.FC = () => {
           source = 'fallback';
         }
 
+        // Automatically place at fit centre whenever no yellow frame is detected (or no BF image exists)
+        const initialFrame =
+          payload.detectedFrame ??
+          computeAutoFitCentreFrame({
+            fitCenterX: payload.fitCenterX,
+            fitCenterY: payload.fitCenterY,
+            effectivePxPerMm,
+            stepMm: payload.stepMm,
+            N: payload.N,
+            imgWidth: payload.width,
+            imgHeight: payload.height,
+          });
+
         const analysis = await workerRef.current!.analyzeSlice({
           sliceId: acq.id,
-          frame: payload.detectedFrame,
+          frame: initialFrame,
           ops: [],
           settings: { ...DEFAULT_SLICE_SETTINGS },
           pxPerMm: effectivePxPerMm,
           cropHistogram: cropToScanRef.current,
-          histogramSource: thresholdSourceRef.current,
+          histogramSource: useMapOnly
+            ? thresholdSourceRef.current === 'brightfield'
+              ? 'shift'
+              : thresholdSourceRef.current
+            : thresholdSourceRef.current,
           returnMasks: idx === 0,
+          mapOnly: useMapOnly,
         });
 
         loaded.push({
@@ -487,12 +670,16 @@ export const App: React.FC = () => {
           xAbs: acq.xAbs,
           yAbs: acq.yAbs,
           zAbs: acq.zAbs,
+          hasBfImage: payload.hasBfImage,
           hasFrontPanel: Boolean(acq.files.frontPanel),
           width: payload.width,
           height: payload.height,
           bfRgba: payload.bfRgba,
+          inpaintedGray: payload.inpaintedGray,
           detectedFrame: payload.detectedFrame,
-          frame: payload.detectedFrame,
+          defaultFrame: initialFrame,
+          frame: initialFrame,
+          frameManuallyEdited: false,
           fitCenterX: payload.fitCenterX,
           fitCenterY: payload.fitCenterY,
           laserWavelengthNm: payload.laserWavelengthNm,
@@ -508,6 +695,28 @@ export const App: React.FC = () => {
             fwhm: payload.fwhmMap,
             amplitude: payload.amplitudeMap,
           },
+          mapRanges: (() => {
+            const calc = (arr: Float64Array): { min: number; max: number } | null => {
+              let min = Number.POSITIVE_INFINITY;
+              let max = Number.NEGATIVE_INFINITY;
+              for (let j = 0; j < payload.ny; j++) {
+                const rowOff = j * payload.N;
+                for (let i = 0; i < payload.nx; i++) {
+                  const v = arr[rowOff + i]!;
+                  if (Number.isFinite(v)) {
+                    if (v < min) min = v;
+                    if (v > max) max = v;
+                  }
+                }
+              }
+              return Number.isFinite(min) && Number.isFinite(max) ? { min, max } : null;
+            };
+            return {
+              shift: calc(payload.shiftMap),
+              fwhm: calc(payload.fwhmMap),
+              amplitude: calc(payload.amplitudeMap),
+            };
+          })(),
           scaleInfo: {
             panelPxPerMm: payload.panelPxPerMm,
             effectivePxPerMm,
@@ -535,6 +744,8 @@ export const App: React.FC = () => {
           otsuThreshold: analysis?.otsuThreshold ?? null,
           foregroundMask: analysis?.foregroundMask ?? null,
           excludeMask: analysis?.excludeMask ?? null,
+          maskWidth: analysis?.maskWidth ?? payload.width,
+          maskHeight: analysis?.maskHeight ?? payload.height,
           lastError: null,
           analyzing: false,
         });
@@ -543,7 +754,7 @@ export const App: React.FC = () => {
       }
 
       setSlices(loaded);
-      setSelectedId(loaded[0]?.id ?? null);
+      selectSingleSlice(loaded[0]?.id ?? null);
     } catch (err) {
       setSessionMessage(`Failed to load folder: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -593,6 +804,7 @@ export const App: React.FC = () => {
       pendingPreviewRef.current = null;
       previewInFlightRef.current = true;
       try {
+        await ensureSliceHydrated(job.sliceId);
         const res = await workerRef.current!.analyzeSlice({
           sliceId: job.sliceId,
           frame: job.frame,
@@ -602,6 +814,7 @@ export const App: React.FC = () => {
           cropHistogram: cropToScanRef.current,
           returnMasks: showMaskRef.current,
           skipHistogram: true,
+          mapOnly: dismissBfRef.current,
         });
         if (res) {
           updateSliceById(job.sliceId, (s) => ({
@@ -612,17 +825,20 @@ export const App: React.FC = () => {
             boxPlots: res.boxPlots,
             foregroundMask: res.foregroundMask ?? s.foregroundMask,
             excludeMask: res.excludeMask ?? s.excludeMask,
+            maskWidth: res.maskWidth,
+            maskHeight: res.maskHeight,
             analyzing: false,
             lastError: null,
           }));
         }
       } catch {
-        // ignore transient preview error; commit will surface any real error
+        // Ensure any previously set analyzing flag is cleared so exports are never permanently locked
+        updateSliceById(job.sliceId, (s) => (s.analyzing ? { ...s, analyzing: false } : s));
       } finally {
         previewInFlightRef.current = false;
       }
     }
-  }, [updateSliceById]);
+  }, [updateSliceById, ensureSliceHydrated]);
 
   const applyThresholdOpForSource = useCallback(
     (ops: readonly MaskOp[], t: number, polarity: ObjectPolarity, source: ThresholdSource): MaskOp[] =>
@@ -682,6 +898,23 @@ export const App: React.FC = () => {
     [selectedSlice, commitOps, applyThresholdOpForSource, getPolarityForSource],
   );
 
+  const handleCancelThresholdDrag = useCallback(() => {
+    pendingPreviewRef.current = null;
+    const baseOps = dragBaseOpsRef.current;
+    dragBaseOpsRef.current = null;
+    if (!selectedSlice || !baseOps) return;
+    updateSliceById(selectedSlice.id, (s) => ({ ...s, ops: baseOps }));
+    void runAnalyzeForSlice(
+      selectedSlice.id,
+      selectedSlice.frame,
+      baseOps,
+      selectedSlice.settings,
+      selectedSlice.scaleInfo.effectivePxPerMm,
+      cropToScanRef.current,
+      true,
+    );
+  }, [selectedSlice, updateSliceById, runAnalyzeForSlice]);
+
   const handleAutoOtsu = useCallback(() => {
     if (
       !selectedSlice ||
@@ -726,11 +959,11 @@ export const App: React.FC = () => {
         s.settings,
         s.scaleInfo.effectivePxPerMm,
         cropToScanRef.current,
-        s.id === selectedId,
+        s.id === selectedIdRef.current,
       );
     }
     showToast(`Cleared segmentation on ${targets.length} slice(s)`);
-  }, [updateSliceById, runAnalyzeForSlice, selectedId, showToast]);
+  }, [updateSliceById, runAnalyzeForSlice, showToast]);
 
   const handleUndo = useCallback(() => {
     if (!selectedSlice || selectedSlice.undoStack.length === 0) return;
@@ -780,6 +1013,14 @@ export const App: React.FC = () => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
+      if (confirmDialog) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setConfirmDialog(null);
+        }
+        return;
+      }
+
       if (e.key === 'F1' || (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey)) {
         if (!show3DModal && !spectrumCell) {
           e.preventDefault();
@@ -793,12 +1034,14 @@ export const App: React.FC = () => {
       const key = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && key === 'z') {
         e.preventDefault();
+        if (isBusy) return;
         if (e.shiftKey) handleRedo();
         else handleUndo();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && key === 'y') {
         e.preventDefault();
+        if (isBusy) return;
         handleRedo();
         return;
       }
@@ -808,14 +1051,16 @@ export const App: React.FC = () => {
         if (slicesRef.current.length > 1 && selectedId) {
           e.preventDefault();
           const idx = slicesRef.current.findIndex((s) => s.id === selectedId);
-          if (idx > 0) setSelectedId(slicesRef.current[idx - 1]!.id);
+          if (idx > 0) {
+            handleSelectSliceClick(slicesRef.current[idx - 1]!.id, { shiftKey: e.shiftKey });
+          }
         }
       } else if (e.key === 'ArrowDown' || e.key === 'PageDown') {
         if (slicesRef.current.length > 1 && selectedId) {
           e.preventDefault();
           const idx = slicesRef.current.findIndex((s) => s.id === selectedId);
           if (idx >= 0 && idx + 1 < slicesRef.current.length) {
-            setSelectedId(slicesRef.current[idx + 1]!.id);
+            handleSelectSliceClick(slicesRef.current[idx + 1]!.id, { shiftKey: e.shiftKey });
           }
         }
       } else if (key === 'b') {
@@ -840,7 +1085,17 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, selectedId, show3DModal, spectrumCell, showHelpModal]);
+  }, [
+    handleUndo,
+    handleRedo,
+    handleSelectSliceClick,
+    selectedId,
+    show3DModal,
+    spectrumCell,
+    showHelpModal,
+    confirmDialog,
+    isBusy,
+  ]);
 
   const handleCopyPrevMask = useCallback(() => {
     if (!selectedSlice || !prevSliceWithOps) return;
@@ -883,17 +1138,18 @@ export const App: React.FC = () => {
       source === 'brightfield'
         ? { ...selectedSlice.settings, objectPolarity: polarity }
         : { ...selectedSlice.settings, mapPolarity: polarity };
-    const lastThresh = getLastThresholdForSource(selectedSlice.ops, source);
-    const nextOps =
-      lastThresh !== null
-        ? applyThresholdOpForSource(selectedSlice.ops, lastThresh, polarity, source)
-        : selectedSlice.ops;
+    const updatedOps = updateLastThresholdPolarity(selectedSlice.ops, source, polarity);
+    const nextOps = updatedOps ?? selectedSlice.ops;
 
     updateSliceById(selectedSlice.id, (s) => ({
       ...s,
       settings: nextSettings,
       ops: nextOps,
+      undoStack: updatedOps ? [...s.undoStack, s.ops] : s.undoStack,
+      redoStack: updatedOps ? [] : s.redoStack,
+      touched: updatedOps ? true : s.touched,
       reviewed: false,
+      autoSegmented: updatedOps ? false : s.autoSegmented,
     }));
     void runAnalyzeForSlice(
       selectedSlice.id,
@@ -941,9 +1197,14 @@ export const App: React.FC = () => {
     showToast(`Applied settings to ${targets.length} untouched slice(s)`);
   };
 
-  const handleChangeFrame = (nextFrame: FrameRect) => {
+  const handleChangeFrame = (nextFrame: FrameRect, manuallyEdited = true) => {
     if (!selectedSlice) return;
-    updateSliceById(selectedSlice.id, (s) => ({ ...s, frame: nextFrame, reviewed: false }));
+    updateSliceById(selectedSlice.id, (s) => ({
+      ...s,
+      frame: nextFrame,
+      frameManuallyEdited: manuallyEdited,
+      reviewed: false,
+    }));
     void runAnalyzeForSlice(
       selectedSlice.id,
       nextFrame,
@@ -959,21 +1220,48 @@ export const App: React.FC = () => {
     if (!selectedSlice || selectedSlice.fitCenterX === null || selectedSlice.fitCenterY === null) {
       return;
     }
-    const existingSide = selectedSlice.frame
-      ? selectedSlice.frame.right - selectedSlice.frame.left
-      : selectedSlice.scaleInfo.effectivePxPerMm && selectedSlice.stepMm > 0
-        ? Math.round(
-            selectedSlice.stepMm * (selectedSlice.N - 1) * selectedSlice.scaleInfo.effectivePxPerMm,
-          )
-        : 400;
-    const next = frameAtFitCentre(selectedSlice.fitCenterX, selectedSlice.fitCenterY, existingSide);
-    handleChangeFrame(next);
+    if (selectedSlice.frame) {
+      const existingSide = selectedSlice.frame.right - selectedSlice.frame.left;
+      const next = frameAtFitCentre(selectedSlice.fitCenterX, selectedSlice.fitCenterY, existingSide);
+      handleChangeFrame(next);
+      return;
+    }
+    const next = computeAutoFitCentreFrame({
+      fitCenterX: selectedSlice.fitCenterX,
+      fitCenterY: selectedSlice.fitCenterY,
+      effectivePxPerMm: selectedSlice.scaleInfo.effectivePxPerMm,
+      stepMm: selectedSlice.stepMm,
+      N: selectedSlice.N,
+      imgWidth: selectedSlice.width,
+      imgHeight: selectedSlice.height,
+    });
+    if (next) handleChangeFrame(next);
   };
 
   const handleSetManualScale = (pxPerMm: number) => {
     if (!selectedSlice) return;
+    // If frame was auto-placed without a detected yellow frame and no manual edits/ops exist yet,
+    // resize the auto-placed frame to match the new calibration scale.
+    const shouldResizeAutoFrame =
+      selectedSlice.detectedFrame === null &&
+      !selectedSlice.frameManuallyEdited &&
+      selectedSlice.ops.length === 0;
+    const nextFrame = shouldResizeAutoFrame
+      ? (computeAutoFitCentreFrame({
+          fitCenterX: selectedSlice.fitCenterX,
+          fitCenterY: selectedSlice.fitCenterY,
+          effectivePxPerMm: pxPerMm,
+          stepMm: selectedSlice.stepMm,
+          N: selectedSlice.N,
+          imgWidth: selectedSlice.width,
+          imgHeight: selectedSlice.height,
+        }) ?? selectedSlice.frame)
+      : selectedSlice.frame;
+
     updateSliceById(selectedSlice.id, (s) => ({
       ...s,
+      frame: nextFrame,
+      defaultFrame: shouldResizeAutoFrame ? nextFrame : s.defaultFrame,
       scaleInfo: {
         ...s.scaleInfo,
         manualPxPerMm: pxPerMm,
@@ -983,7 +1271,7 @@ export const App: React.FC = () => {
     }));
     void runAnalyzeForSlice(
       selectedSlice.id,
-      selectedSlice.frame,
+      nextFrame,
       selectedSlice.ops,
       selectedSlice.settings,
       pxPerMm,
@@ -1022,6 +1310,7 @@ export const App: React.FC = () => {
       if (!s) continue;
 
       try {
+        await ensureSliceHydrated(s.id);
         let nextOps = s.ops;
         let autoSegmented = s.autoSegmented;
 
@@ -1032,14 +1321,15 @@ export const App: React.FC = () => {
             s.frame,
             cropToScanRef.current,
             batchSource,
+            dismissBfRef.current,
           );
           nextOps =
-            batchSource === 'brightfield'
+            batchSource === 'brightfield' && !dismissBfRef.current
               ? [{ type: 'threshold', threshold: otsu.otsuThreshold, object: item.objectPolarity }]
               : [
                   {
                     type: 'mapThreshold',
-                    param: batchSource,
+                    param: batchSource === 'brightfield' ? 'shift' : batchSource,
                     threshold: otsu.otsuThreshold,
                     object: item.mapPolarity,
                   },
@@ -1055,7 +1345,8 @@ export const App: React.FC = () => {
           pxPerMm: s.scaleInfo.effectivePxPerMm,
           cropHistogram: cropToScanRef.current,
           histogramSource: thresholdSourceRef.current,
-          returnMasks: s.id === selectedId,
+          returnMasks: s.id === selectedIdRef.current,
+          mapOnly: dismissBfRef.current,
         });
 
         if (res) {
@@ -1074,6 +1365,8 @@ export const App: React.FC = () => {
             otsuThreshold: res.otsuThreshold ?? prev.otsuThreshold,
             foregroundMask: res.foregroundMask ?? prev.foregroundMask,
             excludeMask: res.excludeMask ?? prev.excludeMask,
+            maskWidth: res.maskWidth,
+            maskHeight: res.maskHeight,
             lastError: null,
             analyzing: false,
           }));
@@ -1115,7 +1408,7 @@ export const App: React.FC = () => {
         s.settings,
         s.scaleInfo.effectivePxPerMm,
         cropToScanRef.current,
-        s.id === selectedId,
+        s.id === selectedIdRef.current,
       );
     }
     showToast(`Applied 3D ${param} cutoff to ${currentSlices.length} slices`);
@@ -1125,10 +1418,10 @@ export const App: React.FC = () => {
   const sliceMeta = useMemo(() => {
     const map = new Map<string, { flags: SliceFlag[]; status: SliceStatus }>();
     for (const s of slices) {
-      map.set(s.id, deriveFlagsAndStatus(s));
+      map.set(s.id, deriveFlagsAndStatus(s, dismissBf));
     }
     return map;
-  }, [slices]);
+  }, [slices, dismissBf]);
 
   const flaggedIds = useMemo(
     () => slices.filter((s) => sliceMeta.get(s.id)?.status === 'flagged').map((s) => s.id),
@@ -1142,7 +1435,7 @@ export const App: React.FC = () => {
       curIdx === -1
         ? 0
         : (curIdx + dir + flaggedIds.length) % flaggedIds.length;
-    setSelectedId(flaggedIds[nextIdx]!);
+    selectSingleSlice(flaggedIds[nextIdx]!);
   };
 
   const handleMarkReviewed = () => {
@@ -1178,12 +1471,13 @@ export const App: React.FC = () => {
         const entry = session.slices[s.id];
         if (!entry) continue;
         restored++;
-        const nextFrame = entry.frame ?? s.frame;
+        const nextFrame = entry.frame ?? s.defaultFrame;
         updateSliceById(s.id, (prev) => ({
           ...prev,
           ops: entry.ops,
           settings: entry.settings,
           frame: nextFrame,
+          frameManuallyEdited: Boolean(entry.frame),
           undoStack: [],
           redoStack: [],
           touched: entry.ops.length > 0,
@@ -1196,7 +1490,7 @@ export const App: React.FC = () => {
           entry.settings,
           s.scaleInfo.effectivePxPerMm,
           cropToScanRef.current,
-          s.id === selectedId,
+          s.id === selectedIdRef.current,
         );
       }
 
@@ -1298,12 +1592,23 @@ export const App: React.FC = () => {
         });
       }
       items.push(
-        {
-          label: viewerParamMap ? 'Return to Brightfield image' : 'Show Shift map in viewer',
-          dividerBefore: items.length > 0,
-          disabled: !selectedSlice.geom,
-          onClick: () => setActiveViewerParamMap(viewerParamMap ? null : 'shift'),
-        },
+        ...(dismissBf
+          ? [
+              {
+                label: 'Show Shift map in viewer',
+                dividerBefore: items.length > 0,
+                disabled: !selectedSlice.geom,
+                onClick: () => setActiveViewerParamMap('shift'),
+              },
+            ]
+          : [
+              {
+                label: viewerParamMap ? 'Return to Brightfield image' : 'Show Shift map in viewer',
+                dividerBefore: items.length > 0,
+                disabled: !selectedSlice.geom,
+                onClick: () => setActiveViewerParamMap(viewerParamMap ? null : 'shift'),
+              },
+            ]),
         {
           label: 'Show FWHM map in viewer',
           disabled: !selectedSlice.geom,
@@ -1315,8 +1620,13 @@ export const App: React.FC = () => {
           onClick: () => setActiveViewerParamMap('amplitude'),
         },
         {
-          label: cropToScan ? 'Disable crop to scan area' : 'Crop to scan area',
+          label: dismissBf ? 'Restore BF image' : 'Dismiss BF image (map-only mode)',
           dividerBefore: true,
+          onClick: handleToggleDismissBf,
+        },
+        {
+          label: cropToScan ? 'Disable crop to scan area' : 'Crop to scan area',
+          disabled: dismissBf,
           onClick: () => setCropToScan((v) => !v),
         },
         {
@@ -1351,9 +1661,12 @@ export const App: React.FC = () => {
     [
       selectedSlice,
       viewerParamMap,
+      dismissBf,
       cropToScan,
       showRegions,
       showMask,
+      handleToggleDismissBf,
+      setActiveViewerParamMap,
       openSpectrumAtCell,
       requestClearSliceConfirm,
       requestClearStackConfirm,
@@ -1411,6 +1724,232 @@ export const App: React.FC = () => {
       requestClearSliceConfirm,
       requestClearStackConfirm,
     ],
+  );
+
+  const removeSlicesByIds = useCallback(
+    (idsToRemove: readonly string[]) => {
+      if (idsToRemove.length === 0) return;
+      const removeSet = new Set(idsToRemove);
+      const current = slicesRef.current;
+      const remaining = current.filter((s) => !removeSet.has(s.id));
+      const removedCount = current.length - remaining.length;
+      if (removedCount === 0) return;
+
+      const curSelected = selectedIdRef.current;
+      let nextSelected = curSelected;
+      if (curSelected && removeSet.has(curSelected)) {
+        const oldIdx = current.findIndex((s) => s.id === curSelected);
+        if (remaining.length === 0) {
+          nextSelected = null;
+        } else {
+          // Pick the next remaining slice at or after oldIdx, else the last remaining slice
+          let found: string | null = null;
+          for (let k = oldIdx + 1; k < current.length; k++) {
+            if (!removeSet.has(current[k]!.id)) {
+              found = current[k]!.id;
+              break;
+            }
+          }
+          nextSelected = found ?? remaining[remaining.length - 1]!.id;
+        }
+      }
+
+      setSlices(remaining);
+      setSelectedId(nextSelected);
+      const nextSelSet = new Set<string>();
+      for (const id of selectedIdsRef.current) {
+        if (!removeSet.has(id)) nextSelSet.add(id);
+      }
+      if (nextSelSet.size === 0 && nextSelected) {
+        nextSelSet.add(nextSelected);
+      }
+      setSelectedIds(nextSelSet);
+      if (selectionAnchorRef.current && removeSet.has(selectionAnchorRef.current)) {
+        selectionAnchorRef.current = nextSelected;
+      }
+
+      setSpectrumCell((cur) => (cur && removeSet.has(cur.sliceId) ? null : cur));
+      if (remaining.length < 2) {
+        setShow3DModal(false);
+      }
+      if (remaining.length === 0) {
+        setViewerParamMap(null);
+      }
+
+      for (const id of removeSet) {
+        void workerRef.current?.removeSlice(id).catch(() => {
+          // ignore cleanup errors if worker is already reset
+        });
+      }
+
+      showToast(
+        removedCount === 1
+          ? `Removed slice ${idsToRemove[0]}`
+          : `Removed ${removedCount} slices`,
+      );
+    },
+    [showToast],
+  );
+
+  const openSliceContextMenu = useCallback(
+    (e: React.MouseEvent, sliceId: string) => {
+      e.preventDefault();
+      const allSlices = slicesRef.current;
+      const target = allSlices.find((s) => s.id === sliceId);
+      if (!target) return;
+
+      // Standard OS multi-select right-click: preserve selection if clicking inside it, else select only target
+      let activeSelection: Set<string>;
+      if (selectedIdsRef.current.has(sliceId)) {
+        activeSelection = new Set(selectedIdsRef.current);
+      } else {
+        activeSelection = new Set([sliceId]);
+        setSelectedIds(activeSelection);
+        setSelectedId(sliceId);
+        selectionAnchorRef.current = sliceId;
+      }
+
+      const selectedRecords = allSlices.filter((s) => activeSelection.has(s.id));
+      const otherRecords = allSlices.filter((s) => !activeSelection.has(s.id));
+      const selCount = selectedRecords.length;
+      const otherCount = otherRecords.length;
+      const allReviewed = selectedRecords.every((s) => s.reviewed);
+      const segmentedInSel = selectedRecords.filter((s) => s.ops.length > 0);
+
+      const items: ContextMenuItem[] = [
+        {
+          label:
+            selCount > 1
+              ? allReviewed
+                ? `Unmark ${selCount} selected as reviewed`
+                : `Mark ${selCount} selected as reviewed`
+              : target.reviewed
+                ? 'Unmark reviewed'
+                : 'Mark as reviewed',
+          disabled: isBusy,
+          onClick: () => {
+            const nextReviewed = !allReviewed;
+            const ids = new Set(selectedRecords.map((s) => s.id));
+            setSlices((prev) =>
+              prev.map((s) => (ids.has(s.id) ? { ...s, reviewed: nextReviewed } : s)),
+            );
+          },
+        },
+        {
+          label:
+            selCount > 1
+              ? `Clear segmentation (${segmentedInSel.length} of ${selCount})`
+              : 'Clear segmentation',
+          disabled: isBusy || segmentedInSel.length === 0,
+          onClick: () => {
+            for (const s of segmentedInSel) {
+              commitOps(s, [], { clearTouched: true });
+            }
+            showToast(
+              segmentedInSel.length === 1
+                ? `Cleared segmentation on ${segmentedInSel[0]!.id}`
+                : `Cleared segmentation on ${segmentedInSel.length} slices`,
+            );
+          },
+        },
+        {
+          label: `Select all (${allSlices.length})`,
+          dividerBefore: true,
+          disabled: selCount === allSlices.length,
+          onClick: () => {
+            setSelectedIds(new Set(allSlices.map((s) => s.id)));
+          },
+        },
+        {
+          label: 'Invert selection',
+          disabled: allSlices.length === 0,
+          onClick: () => {
+            const inverted = new Set<string>();
+            for (const s of allSlices) {
+              if (!activeSelection.has(s.id)) inverted.add(s.id);
+            }
+            setSelectedIds(inverted);
+            if (inverted.size > 0 && (!selectedIdRef.current || !inverted.has(selectedIdRef.current))) {
+              const first = inverted.values().next().value as string;
+              setSelectedId(first);
+              selectionAnchorRef.current = first;
+            }
+          },
+        },
+        {
+          label:
+            selCount > 1
+              ? `Remove selection (${selCount})…`
+              : target.ops.length > 0
+                ? 'Remove slice…'
+                : 'Remove slice',
+          dividerBefore: true,
+          danger: true,
+          disabled: isBusy || selCount === 0,
+          onClick: () => {
+            const ids = selectedRecords.map((s) => s.id);
+            const hasEdits = segmentedInSel.length > 0;
+            if (selCount > 1 || hasEdits) {
+              setConfirmDialog({
+                title: selCount > 1 ? 'Remove selected slices' : 'Remove slice',
+                message:
+                  selCount > 1
+                    ? `Remove the ${selCount} selected slice(s) from the loaded stack?${hasEdits ? ` (${segmentedInSel.length} have segmentation edits.)` : ''} Files on disk are not modified.`
+                    : `Remove "${target.id}" from the loaded stack? Its segmentation edits will be discarded (files on disk are not modified).`,
+                confirmLabel: selCount > 1 ? `Remove ${selCount} slices` : 'Remove slice',
+                onConfirm: () => {
+                  setConfirmDialog(null);
+                  removeSlicesByIds(ids);
+                },
+              });
+            } else {
+              removeSlicesByIds(ids);
+            }
+          },
+        },
+        {
+          label: `Remove others (${otherCount})…`,
+          danger: true,
+          disabled: isBusy || otherCount === 0,
+          onClick: () => {
+            const ids = otherRecords.map((s) => s.id);
+            const editedOthers = otherRecords.filter((s) => s.ops.length > 0).length;
+            setConfirmDialog({
+              title: 'Remove unselected slices',
+              message: `Remove the other ${otherCount} unselected slice(s) and keep only the ${selCount} selected slice(s)?${editedOthers > 0 ? ` (${editedOthers} unselected slice(s) have segmentation edits.)` : ''} Files on disk are not modified.`,
+              confirmLabel: `Remove ${otherCount} slice${otherCount > 1 ? 's' : ''}`,
+              onConfirm: () => {
+                setConfirmDialog(null);
+                removeSlicesByIds(ids);
+              },
+            });
+          },
+        },
+      ];
+
+      if (flaggedIds.length > 0) {
+        items.push({
+          label: `Remove all flagged slices (${flaggedIds.length})…`,
+          danger: true,
+          disabled: isBusy,
+          onClick: () => {
+            const ids = flaggedIds.slice();
+            setConfirmDialog({
+              title: 'Remove all flagged slices',
+              message: `Remove all ${ids.length} flagged slice(s) from the loaded stack? Files on disk are not modified.`,
+              confirmLabel: `Remove ${ids.length} slice${ids.length > 1 ? 's' : ''}`,
+              onConfirm: () => {
+                setConfirmDialog(null);
+                removeSlicesByIds(ids);
+              },
+            });
+          },
+        });
+      }
+
+      setContextMenu({ x: e.clientX, y: e.clientY, items });
+    },
+    [isBusy, flaggedIds, commitOps, showToast, removeSlicesByIds],
   );
 
   const activeSpectrumContext = useMemo((): {
@@ -1551,11 +2090,15 @@ export const App: React.FC = () => {
           <div className="panel">
             <div className="panel-title">
               <span>Slices ({slices.length})</span>
-              {loadProgress && (
+              {loadProgress ? (
                 <span className="mono muted">
                   {loadProgress.done}/{loadProgress.total}
                 </span>
-              )}
+              ) : selectedIds.size > 1 ? (
+                <span className="mono" style={{ fontSize: 10, color: 'var(--accent)' }}>
+                  {selectedIds.size} selected
+                </span>
+              ) : null}
             </div>
 
             {loadProgress && (
@@ -1573,12 +2116,19 @@ export const App: React.FC = () => {
               ) : (
                 slices.map((s) => {
                   const m = sliceMeta.get(s.id)!;
+                  const isActive = s.id === selectedId;
+                  const isMulti = selectedIds.has(s.id);
                   return (
                     <button
                       key={s.id}
                       type="button"
-                      className={`slice-item${s.id === selectedId ? ' selected' : ''}`}
-                      onClick={() => setSelectedId(s.id)}
+                      className={`slice-item${isActive ? ' selected' : ''}${isMulti ? ' multi-selected' : ''}`}
+                      title="Click to select • Ctrl/Shift-click to multi-select • Right-click for options"
+                      onMouseDown={(e) => {
+                        if (e.shiftKey) e.preventDefault();
+                      }}
+                      onClick={(e) => handleSelectSliceClick(s.id, e)}
+                      onContextMenu={(e) => openSliceContextMenu(e, s.id)}
                     >
                       <div className="slice-item-top">
                         <span className="slice-name" title={s.id}>
@@ -1739,6 +2289,8 @@ export const App: React.FC = () => {
             bfRgba={selectedSlice?.bfRgba ?? null}
             width={selectedSlice?.width ?? 0}
             height={selectedSlice?.height ?? 0}
+            maskWidth={selectedSlice?.maskWidth ?? selectedSlice?.width ?? 0}
+            maskHeight={selectedSlice?.maskHeight ?? selectedSlice?.height ?? 0}
             frame={selectedSlice?.frame ?? null}
             geom={selectedSlice?.geom ?? null}
             regions={selectedSlice?.regions ?? null}
@@ -1750,26 +2302,36 @@ export const App: React.FC = () => {
             eraseMode={eraseMode}
             brushRadius={brushRadius}
             cropToScan={cropToScan}
+            dismissBf={dismissBf}
             showMask={showMask}
             showRegions={showRegions}
             showCentres={showCentres}
             viewerHeight={viewerHeight}
-            activeParamMap={viewerParamMap}
+            activeParamMap={effectiveViewerParamMap}
             activeParamData={
-              viewerParamMap && selectedSlice ? selectedSlice.maps[viewerParamMap] : null
+              effectiveViewerParamMap && selectedSlice
+                ? selectedSlice.maps[effectiveViewerParamMap]
+                : null
             }
             activeParamRange={
-              viewerParamMap && lockStackScale ? stackRanges[viewerParamMap] : null
+              effectiveViewerParamMap && lockStackScale
+                ? stackRanges[effectiveViewerParamMap]
+                : null
             }
             colormap={colormap}
             regionOpacity={regionOpacity}
             isBusy={isBusy}
+            isModalOpen={Boolean(show3DModal || spectrumCell || showHelpModal || confirmDialog)}
             onChangeRegionOpacity={setRegionOpacity}
-            onCloseParamMap={() => setActiveViewerParamMap(null)}
+            onSelectParamMap={setActiveViewerParamMap}
+            onCloseParamMap={() => {
+              if (!dismissBf) setActiveViewerParamMap(null);
+            }}
             onViewerContextMenu={openViewerContextMenu}
             onRequestOpenFolder={() => folderInputRef.current?.click()}
             onDropFiles={(items) => void loadInputFiles(items)}
             onToggleCropToScan={() => setCropToScan((v) => !v)}
+            onToggleDismissBf={handleToggleDismissBf}
             onToggleShowMask={() => setShowMask((v) => !v)}
             onToggleShowRegions={() => setShowRegions((v) => !v)}
             onToggleShowCentres={() => setShowCentres((v) => !v)}
@@ -1838,7 +2400,8 @@ export const App: React.FC = () => {
                 geom={selectedSlice?.geom ?? null}
                 regions={selectedSlice?.regions ?? null}
                 colormap={colormap}
-                maximizedParam={viewerParamMap}
+                maximizedParam={effectiveViewerParamMap}
+                mapOnly={dismissBf}
                 hasMultipleSlices={slices.length > 1}
                 lockStackScale={lockStackScale}
                 stackRanges={stackRanges}
@@ -1878,6 +2441,7 @@ export const App: React.FC = () => {
               <FrameScalePanels
                 frame={selectedSlice?.frame ?? null}
                 detectedFrame={selectedSlice?.detectedFrame ?? null}
+                hasBfImage={selectedSlice?.hasBfImage ?? true}
                 fitCenterX={selectedSlice?.fitCenterX ?? null}
                 fitCenterY={selectedSlice?.fitCenterY ?? null}
                 N={selectedSlice?.N ?? 0}
@@ -1899,7 +2463,9 @@ export const App: React.FC = () => {
                 onChangeFrame={handleChangeFrame}
                 onPlaceAtFitCentre={handlePlaceAtFitCentre}
                 onResetFrame={() => {
-                  if (selectedSlice?.detectedFrame) handleChangeFrame(selectedSlice.detectedFrame);
+                  if (selectedSlice?.detectedFrame) {
+                    handleChangeFrame(selectedSlice.detectedFrame, false);
+                  }
                 }}
                 onSetManualScale={handleSetManualScale}
               />
@@ -1931,7 +2497,8 @@ export const App: React.FC = () => {
             selectedSlice ? getLastThresholdForSource(selectedSlice.ops, thresholdSource) : null
           }
           thresholdSource={thresholdSource}
-          activeViewerMap={viewerParamMap}
+          activeViewerMap={effectiveViewerParamMap}
+          dismissBf={dismissBf}
           segmentBrightfield={forceSegmentBrightfield}
           tool={tool}
           maskTarget={maskTarget}
@@ -1941,13 +2508,18 @@ export const App: React.FC = () => {
           canRedo={(selectedSlice?.redoStack.length ?? 0) > 0}
           canClear={(selectedSlice?.ops.length ?? 0) > 0}
           canCopyPrevMask={Boolean(prevSliceWithOps)}
-          pxPerMm={selectedSlice?.scaleInfo.effectivePxPerMm ?? null}
+          pxPerMm={
+            dismissBf && selectedSlice && selectedSlice.stepMm > 0 && selectedSlice.geom
+              ? selectedSlice.geom.cellStep / selectedSlice.stepMm
+              : (selectedSlice?.scaleInfo.effectivePxPerMm ?? null)
+          }
           cellStepPx={selectedSlice?.geom?.cellStep ?? null}
           stats={selectedSlice?.stats ?? null}
           onChangeObjectPolarity={handleChangeObjectPolarity}
           onToggleSegmentBrightfield={setForceSegmentBrightfield}
           onPreviewThreshold={handlePreviewThreshold}
           onCommitThreshold={handleCommitThreshold}
+          onCancelThresholdDrag={handleCancelThresholdDrag}
           onAutoOtsu={handleAutoOtsu}
           onClear={handleClear}
           onCopyPrevMask={handleCopyPrevMask}
@@ -1979,20 +2551,23 @@ export const App: React.FC = () => {
         hasSlices={slices.length > 0}
         hasSelectedSlice={Boolean(selectedSlice)}
         isComputing={isBusy || anyAnalyzing}
+        dismissBf={dismissBf}
         geom={selectedSlice?.geom ?? null}
         regions={selectedSlice?.regions ?? null}
         hasMask={Boolean(selectedSlice?.foregroundMask)}
         summaryRows={summaryRows}
         selectedSliceId={selectedId}
-        onSelectSlice={setSelectedId}
+        selectedSliceIds={selectedIds}
+        onSelectSlice={handleSelectSliceClick}
+        onContextMenuSlice={openSliceContextMenu}
         onExportResultsCsv={handleExportResultsCsv}
         onExportCellsCsv={handleExportCellsCsv}
         onExportMaskPng={() => {
           if (selectedSlice?.foregroundMask) {
             void exportMaskPng(
               selectedSlice.foregroundMask,
-              selectedSlice.width,
-              selectedSlice.height,
+              selectedSlice.maskWidth,
+              selectedSlice.maskHeight,
               selectedSlice.id,
             );
           }
@@ -2004,15 +2579,26 @@ export const App: React.FC = () => {
         }}
         onExportOverlayPng={() => {
           if (selectedSlice) {
+            const activeParam = effectiveViewerParamMap;
             void exportOverlayPng(
               selectedSlice.bfRgba,
-              selectedSlice.width,
-              selectedSlice.height,
+              dismissBf ? selectedSlice.maskWidth : selectedSlice.width,
+              dismissBf ? selectedSlice.maskHeight : selectedSlice.height,
               selectedSlice.geom,
               selectedSlice.regions,
               selectedSlice.foregroundMask,
               selectedSlice.excludeMask,
-              { cropToScan, showMask, showRegions, showCentres },
+              {
+                cropToScan: dismissBf ? true : cropToScan,
+                dismissBf,
+                paramData: dismissBf && activeParam ? selectedSlice.maps[activeParam] : null,
+                paramRange:
+                  dismissBf && activeParam && lockStackScale ? stackRanges[activeParam] : null,
+                colormap,
+                showMask,
+                showRegions,
+                showCentres,
+              },
               selectedSlice.id,
             );
           }

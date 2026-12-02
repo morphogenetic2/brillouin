@@ -1,5 +1,6 @@
+import { sampleColormap } from '../core/colormaps';
 import { buildInpaintedRgba } from '../core/geometry';
-import { RegionCode, type GridGeometry } from '../core/types';
+import { RegionCode, type ColormapName, type GridGeometry } from '../core/types';
 
 export function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -131,6 +132,10 @@ export async function exportOverlayPng(
   excludeMask: Uint8Array | null,
   options: {
     cropToScan: boolean;
+    dismissBf?: boolean;
+    paramData?: Float64Array | null;
+    paramRange?: { min: number; max: number } | null;
+    colormap?: ColormapName;
     showMask: boolean;
     showRegions: boolean;
     showCentres: boolean;
@@ -147,33 +152,94 @@ export async function exportOverlayPng(
   canvas.height = sh;
   const ctx = canvas.getContext('2d')!;
 
-  const baseImg = ctx.createImageData(sw, sh);
-  for (let row = 0; row < sh; row++) {
-    const srcStart = ((sy + row) * width + sx) * 4;
-    const dstStart = row * sw * 4;
-    baseImg.data.set(bfRgba.subarray(srcStart, srcStart + sw * 4), dstStart);
-  }
-  if (options.showMask && (foregroundMask || excludeMask)) {
-    const d = baseImg.data;
-    for (let row = 0; row < sh; row++) {
-      const srcRow = (sy + row) * width + sx;
-      const dstRow = row * sw;
-      for (let col = 0; col < sw; col++) {
-        const sIdx = srcRow + col;
-        const p = (dstRow + col) * 4;
-        if (excludeMask && excludeMask[sIdx] === 1) {
-          d[p] = Math.round(d[p]! * 0.55 + 245 * 0.45);
-          d[p + 1] = Math.round(d[p + 1]! * 0.55 + 158 * 0.45);
-          d[p + 2] = Math.round(d[p + 2]! * 0.55 + 11 * 0.45);
-        } else if (foregroundMask && foregroundMask[sIdx] === 1) {
-          d[p] = Math.round(d[p]! * 0.55 + 34 * 0.45);
-          d[p + 1] = Math.round(d[p + 1]! * 0.55 + 197 * 0.45);
-          d[p + 2] = Math.round(d[p + 2]! * 0.55 + 94 * 0.45);
+  if (options.dismissBf && geom && options.paramData) {
+    ctx.fillStyle = '#05080f';
+    ctx.fillRect(0, 0, sw, sh);
+    let minVal = options.paramRange ? options.paramRange.min : Number.POSITIVE_INFINITY;
+    let maxVal = options.paramRange ? options.paramRange.max : Number.NEGATIVE_INFINITY;
+    if (!options.paramRange) {
+      for (let j = 0; j < geom.ny; j++) {
+        for (let i = 0; i < geom.nx; i++) {
+          const v = options.paramData[j * geom.N + i]!;
+          if (Number.isFinite(v)) {
+            if (v < minVal) minVal = v;
+            if (v > maxVal) maxVal = v;
+          }
         }
       }
     }
+    const hasRange = Number.isFinite(minVal) && Number.isFinite(maxVal);
+    const span = hasRange && maxVal > minVal ? maxVal - minVal : 1;
+    const cmap = options.colormap ?? 'viridis';
+    for (let j = 0; j < geom.ny; j++) {
+      for (let i = 0; i < geom.nx; i++) {
+        const v = options.paramData[j * geom.N + i]!;
+        const x0 = geom.interiorLeft + i * geom.cellStep - sx;
+        const y0 = geom.interiorTop + j * geom.cellStep - sy;
+        if (!Number.isFinite(v)) {
+          ctx.fillStyle = '#1e293b';
+        } else {
+          const t = hasRange ? (v - minVal) / span : 0.5;
+          const [r, g, b] = sampleColormap(cmap, t);
+          ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+        }
+        ctx.fillRect(x0, y0, geom.cellStep, geom.cellStep);
+      }
+    }
+    if (options.showMask && (foregroundMask || excludeMask)) {
+      const baseImg = ctx.getImageData(0, 0, sw, sh);
+      const d = baseImg.data;
+      const expectedLen = width * height;
+      const fgValid = foregroundMask && foregroundMask.length === expectedLen;
+      const exValid = excludeMask && excludeMask.length === expectedLen;
+      for (let row = 0; row < sh; row++) {
+        const srcRow = (sy + row) * width + sx;
+        const dstRow = row * sw;
+        for (let col = 0; col < sw; col++) {
+          const sIdx = srcRow + col;
+          const p = (dstRow + col) * 4;
+          if (exValid && excludeMask[sIdx] === 1) {
+            d[p] = Math.round(d[p]! * 0.55 + 245 * 0.45);
+            d[p + 1] = Math.round(d[p + 1]! * 0.55 + 158 * 0.45);
+            d[p + 2] = Math.round(d[p + 2]! * 0.55 + 11 * 0.45);
+          } else if (fgValid && foregroundMask[sIdx] === 1) {
+            d[p] = Math.round(d[p]! * 0.55 + 34 * 0.45);
+            d[p + 1] = Math.round(d[p + 1]! * 0.55 + 197 * 0.45);
+            d[p + 2] = Math.round(d[p + 2]! * 0.55 + 94 * 0.45);
+          }
+        }
+      }
+      ctx.putImageData(baseImg, 0, 0);
+    }
+  } else {
+    const baseImg = ctx.createImageData(sw, sh);
+    for (let row = 0; row < sh; row++) {
+      const srcStart = ((sy + row) * width + sx) * 4;
+      const dstStart = row * sw * 4;
+      baseImg.data.set(bfRgba.subarray(srcStart, srcStart + sw * 4), dstStart);
+    }
+    if (options.showMask && (foregroundMask || excludeMask)) {
+      const d = baseImg.data;
+      for (let row = 0; row < sh; row++) {
+        const srcRow = (sy + row) * width + sx;
+        const dstRow = row * sw;
+        for (let col = 0; col < sw; col++) {
+          const sIdx = srcRow + col;
+          const p = (dstRow + col) * 4;
+          if (excludeMask && excludeMask[sIdx] === 1) {
+            d[p] = Math.round(d[p]! * 0.55 + 245 * 0.45);
+            d[p + 1] = Math.round(d[p + 1]! * 0.55 + 158 * 0.45);
+            d[p + 2] = Math.round(d[p + 2]! * 0.55 + 11 * 0.45);
+          } else if (foregroundMask && foregroundMask[sIdx] === 1) {
+            d[p] = Math.round(d[p]! * 0.55 + 34 * 0.45);
+            d[p + 1] = Math.round(d[p + 1]! * 0.55 + 197 * 0.45);
+            d[p + 2] = Math.round(d[p + 2]! * 0.55 + 94 * 0.45);
+          }
+        }
+      }
+    }
+    ctx.putImageData(baseImg, 0, 0);
   }
-  ctx.putImageData(baseImg, 0, 0);
 
   if (geom && regions && options.showRegions) {
     for (let j = 0; j < geom.N; j++) {

@@ -167,12 +167,18 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
               </div>
 
               <div className="help-card">
-                <h4>Brightfield vs. Parameter-Map Thresholding</h4>
+                <h4>Brightfield vs. Parameter-Map Thresholding &amp; Map-Only Mode</h4>
                 <p>
                   When a Brillouin map is maximized in the main viewer, the histogram and{' '}
                   <em>Auto (Otsu)</em> automatically target that map&apos;s values (defaulting to{' '}
                   <em>High values &ge;</em>). Check <em>Segment brightfield</em> to threshold the
                   underlying brightfield image while still viewing the map.
+                </p>
+                <p style={{ marginTop: 6 }}>
+                  For datasets without a matching brightfield ROI, check <em>Dismiss BF image</em>{' '}
+                  in the viewer toolbar to enter <strong>Map-only mode</strong>: the Brillouin maps
+                  load at full uncropped resolution with dedicated mask space for thresholding and
+                  manual drawing.
                 </p>
               </div>
 
@@ -296,6 +302,16 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                         <td>Inspect fitted spectrum, copy values, or clear mask</td>
                       </tr>
                       <tr>
+                        <td>
+                          <kbd>Ctrl</kbd> / <kbd>Shift</kbd> + click slice
+                        </td>
+                        <td>Toggle or range-select multiple slices</td>
+                      </tr>
+                      <tr>
+                        <td>Right-click slice</td>
+                        <td>Invert selection, mark reviewed, clear, remove selection / others</td>
+                      </tr>
+                      <tr>
                         <td>Drag splitter / corner</td>
                         <td>Resize viewer or parameter maps (double-click to reset)</td>
                       </tr>
@@ -317,7 +333,10 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                 <ul className="mono" style={{ fontSize: 11 }}>
                   <li>Shift_Map.csv, FWHM_Map.csv, Amplitude_Map.csv</li>
                   <li>Scan_Parameters*.csv &amp; Scan Fit*.csv</li>
-                  <li>Full_View_Camera_Image_with_Scan_Region*.bmp (brightfield + yellow frame)</li>
+                  <li>
+                    Full_View_Camera_Image_with_Scan_Region*.bmp (optional — auto-places grid at
+                    fit centre if absent or without a yellow frame)
+                  </li>
                   <li>Front_Panel*.bmp (optional — auto-reads px/mm scale)</li>
                   <li>Spectra/Spectrum_NNNNN.csv (optional — enables per-cell spectrum inspector)</li>
                 </ul>

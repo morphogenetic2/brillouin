@@ -40,8 +40,11 @@ export function parseSpectrumCsv(text: string): RawSpectrum {
     if (!line) continue;
     const parts = line.split(',');
     if (parts.length < 2) continue;
-    const wl = Number(parts[0]!.trim());
-    const amp = Number(parts[1]!.trim());
+    const wlStr = parts[0]!.trim();
+    const ampStr = parts[1]!.trim();
+    if (!wlStr || !ampStr) continue;
+    const wl = Number(wlStr);
+    const amp = Number(ampStr);
     if (Number.isFinite(wl) && Number.isFinite(amp)) {
       wls.push(wl);
       amps.push(amp);

@@ -67,6 +67,47 @@ export function decodeBmp(buffer: ArrayBuffer): DecodedImage {
   if (bpp === 24 || bpp === 32) {
     const bytesPerPixel = bpp / 8;
     const rowStride = Math.ceil((width * bytesPerPixel) / 4) * 4;
+
+    if (bpp === 32 && compression === 3 && buffer.byteLength >= 66) {
+      // BI_BITFIELDS: 32-bit masks sit at offset 54 (immediately after the 40-byte DIB core)
+      const rMask = view.getUint32(54, true);
+      const gMask = view.getUint32(58, true);
+      const bMask = view.getUint32(62, true);
+      const maskShift = (mask: number): number => {
+        if (mask === 0) return 0;
+        let m = mask >>> 0;
+        let shift = 0;
+        while ((m & 1) === 0) {
+          m >>>= 1;
+          shift++;
+        }
+        return shift;
+      };
+      const maskMax = (mask: number, shift: number): number => (mask >>> shift) || 1;
+      const rShift = maskShift(rMask);
+      const gShift = maskShift(gMask);
+      const bShift = maskShift(bMask);
+      const rMax = maskMax(rMask, rShift);
+      const gMax = maskMax(gMask, gShift);
+      const bMax = maskMax(bMask, bShift);
+
+      for (let y = 0; y < height; y++) {
+        const srcRow = topDown ? y : height - 1 - y;
+        const srcOff = dataOffset + srcRow * rowStride;
+        const dstRowOff = y * width * 4;
+        for (let x = 0; x < width; x++) {
+          const p = srcOff + x * 4;
+          const dst = dstRowOff + x * 4;
+          const px = p + 4 <= buffer.byteLength ? view.getUint32(p, true) : 0;
+          rgba[dst] = rMask ? Math.round((((px & rMask) >>> rShift) / rMax) * 255) : 0;
+          rgba[dst + 1] = gMask ? Math.round((((px & gMask) >>> gShift) / gMax) * 255) : 0;
+          rgba[dst + 2] = bMask ? Math.round((((px & bMask) >>> bShift) / bMax) * 255) : 0;
+          rgba[dst + 3] = 255;
+        }
+      }
+      return { width, height, rgba };
+    }
+
     for (let y = 0; y < height; y++) {
       const srcRow = topDown ? y : height - 1 - y;
       const srcOff = dataOffset + srcRow * rowStride;

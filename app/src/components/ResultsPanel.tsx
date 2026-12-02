@@ -126,12 +126,19 @@ interface ResultsPanelProps {
   hasSlices: boolean;
   hasSelectedSlice: boolean;
   isComputing: boolean;
+  dismissBf?: boolean;
   geom: GridGeometry | null;
   regions: Uint8Array | null;
   hasMask: boolean;
   summaryRows: readonly SummarySliceRow[];
   selectedSliceId: string | null;
-  onSelectSlice: (id: string) => void;
+  selectedSliceIds?: ReadonlySet<string>;
+  onSelectSlice: (
+    id: string,
+    e?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean },
+    orderedIds?: readonly string[],
+  ) => void;
+  onContextMenuSlice?: (e: React.MouseEvent, id: string) => void;
   onExportResultsCsv: () => void;
   onExportCellsCsv: () => void;
   onExportMaskPng: () => void;
@@ -145,12 +152,15 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
   hasSlices,
   hasSelectedSlice,
   isComputing,
+  dismissBf = false,
   geom,
   regions,
   hasMask,
   summaryRows,
   selectedSliceId,
+  selectedSliceIds,
   onSelectSlice,
+  onContextMenuSlice,
   onExportResultsCsv,
   onExportCellsCsv,
   onExportMaskPng,
@@ -203,7 +213,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
           </button>
           <button
             type="button"
-            disabled={exportBlocked || !hasSelectedSlice || !geom}
+            disabled={exportBlocked || !hasSelectedSlice || !geom || dismissBf}
             onClick={onExportCroppedPng}
           >
             <IconDownload size={13} /> Cropped BF PNG
@@ -222,7 +232,9 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
       <AllSlicesPanel
         slices={summaryRows}
         selectedSliceId={selectedSliceId}
+        selectedSliceIds={selectedSliceIds}
         onSelectSlice={onSelectSlice}
+        onContextMenuSlice={onContextMenuSlice}
       />
     </section>
   );

@@ -4,6 +4,7 @@ import type { FrameRect, ScaleInfo, SliceFlag, SliceStatus } from '../core/types
 interface FrameScalePanelsProps {
   frame: FrameRect | null;
   detectedFrame: FrameRect | null;
+  hasBfImage?: boolean;
   fitCenterX: number | null;
   fitCenterY: number | null;
   N: number;
@@ -24,6 +25,7 @@ interface FrameScalePanelsProps {
 export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
   frame,
   detectedFrame,
+  hasBfImage = true,
   fitCenterX,
   fitCenterY,
   N,
@@ -42,6 +44,19 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
 }) => {
   const cropCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [manualInput, setManualInput] = useState('');
+  const [edgeDrafts, setEdgeDrafts] = useState<{ left: string; top: string; right: string }>({
+    left: frame ? String(frame.left) : '',
+    top: frame ? String(frame.top) : '',
+    right: frame ? String(frame.right) : '',
+  });
+
+  useEffect(() => {
+    setEdgeDrafts({
+      left: frame ? String(frame.left) : '',
+      top: frame ? String(frame.top) : '',
+      right: frame ? String(frame.right) : '',
+    });
+  }, [frame]);
 
   useEffect(() => {
     if (scaleInfo.effectivePxPerMm !== null) {
@@ -104,6 +119,13 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
             </span>
           )}
         </div>
+        {!detectedFrame && frame && (
+          <div className="muted" style={{ fontSize: 11, marginBottom: 6 }}>
+            {hasBfImage
+              ? 'No yellow frame detected — auto-placed at fit centre.'
+              : 'No brightfield image — auto-placed at fit centre.'}
+          </div>
+        )}
 
         {(['left', 'top', 'right'] as const).map((edge) => (
           <div key={edge} className="frame-row">
@@ -122,9 +144,22 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
               <input
                 type="number"
                 aria-label={`Frame ${edge}`}
-                value={frame ? frame[edge] : ''}
+                value={edgeDrafts[edge]}
                 disabled={disabled}
-                onChange={(e) => updateEdge(edge, Number(e.target.value))}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setEdgeDrafts((prev) => ({ ...prev, [edge]: raw }));
+                  if (raw.trim() === '') return;
+                  const num = Number(raw);
+                  if (Number.isFinite(num)) updateEdge(edge, num);
+                }}
+                onBlur={() => {
+                  setEdgeDrafts({
+                    left: frame ? String(frame.left) : '',
+                    top: frame ? String(frame.top) : '',
+                    right: frame ? String(frame.right) : '',
+                  });
+                }}
               />
               <button
                 type="button"

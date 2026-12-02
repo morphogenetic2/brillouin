@@ -36,6 +36,7 @@ interface ToolsPanelProps {
   currentThreshold: number | null;
   thresholdSource: ThresholdSource;
   activeViewerMap: ParameterKey | null;
+  dismissBf?: boolean;
   segmentBrightfield: boolean;
   tool: ViewerTool;
   maskTarget: MaskTarget;
@@ -52,6 +53,7 @@ interface ToolsPanelProps {
   onToggleSegmentBrightfield: (checked: boolean) => void;
   onPreviewThreshold: (t: number) => void;
   onCommitThreshold: (t: number) => void;
+  onCancelThresholdDrag?: () => void;
   onAutoOtsu: () => void;
   onClear: () => void;
   onCopyPrevMask: () => void;
@@ -78,6 +80,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
   currentThreshold,
   thresholdSource,
   activeViewerMap,
+  dismissBf = false,
   segmentBrightfield,
   tool,
   maskTarget,
@@ -94,6 +97,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
   onToggleSegmentBrightfield,
   onPreviewThreshold,
   onCommitThreshold,
+  onCancelThresholdDrag,
   onAutoOtsu,
   onClear,
   onCopyPrevMask,
@@ -176,21 +180,25 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
           disabled={dis}
           onPreviewThreshold={onPreviewThreshold}
           onCommitThreshold={onCommitThreshold}
+          onCancelThresholdDrag={onCancelThresholdDrag}
         />
 
         <div className="check-row-with-help">
           <label
             className="check-row"
+            style={{ opacity: dismissBf ? 0.5 : 1 }}
             title={
-              activeViewerMap === null
-                ? 'Brightfield image is currently loaded in the viewer'
-                : 'Threshold the brightfield image instead of the parameter map loaded in the viewer'
+              dismissBf
+                ? 'Brightfield image is dismissed (map-only mode)'
+                : activeViewerMap === null
+                  ? 'Brightfield image is currently loaded in the viewer'
+                  : 'Threshold the brightfield image instead of the parameter map loaded in the viewer'
             }
           >
             <input
               type="checkbox"
-              checked={activeViewerMap === null ? true : segmentBrightfield}
-              disabled={dis || activeViewerMap === null}
+              checked={dismissBf ? false : activeViewerMap === null ? true : segmentBrightfield}
+              disabled={dis || dismissBf || activeViewerMap === null}
               onChange={(e) => onToggleSegmentBrightfield(e.target.checked)}
             />
             Segment brightfield
@@ -437,9 +445,11 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
               aria-label="Foreground band cells"
               value={settings.bandFgCells}
               disabled={dis}
-              onChange={(e) =>
-                onChangeSettings({ bandFgCells: Math.max(0, Math.floor(Number(e.target.value))) })
-              }
+              onChange={(e) => {
+                const raw = Number(e.target.value);
+                const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(50, Math.floor(raw))) : 0;
+                onChangeSettings({ bandFgCells: clamped });
+              }}
               style={{ width: 56 }}
             />
             {cellUm !== null && (
@@ -460,9 +470,11 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
               aria-label="Background band cells"
               value={settings.bandBgCells}
               disabled={dis}
-              onChange={(e) =>
-                onChangeSettings({ bandBgCells: Math.max(0, Math.floor(Number(e.target.value))) })
-              }
+              onChange={(e) => {
+                const raw = Number(e.target.value);
+                const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(50, Math.floor(raw))) : 0;
+                onChangeSettings({ bandBgCells: clamped });
+              }}
               style={{ width: 56 }}
             />
             {cellUm !== null && (

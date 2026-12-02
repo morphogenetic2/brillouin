@@ -60,7 +60,7 @@ export function computeRegionParamStats(
   };
 }
 
-function linearQuantile(sorted: readonly number[], p: number): number {
+function linearQuantile(sorted: ArrayLike<number>, p: number): number {
   const n = sorted.length;
   if (n === 0) return Number.NaN;
   if (n === 1) return sorted[0]!;
@@ -91,7 +91,8 @@ export function computeBoxPlotStats(values: readonly number[]): BoxPlotStats {
     };
   }
 
-  const sorted = values.slice().sort((a, b) => a - b);
+  // Float64Array.prototype.sort() uses a native numeric sort (~5-10x faster than JS comparator sort)
+  const sorted = Float64Array.from(values).sort();
   const min = sorted[0]!;
   const max = sorted[n - 1]!;
   const q1 = linearQuantile(sorted, 0.25);

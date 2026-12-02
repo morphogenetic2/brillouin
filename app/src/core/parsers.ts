@@ -94,6 +94,14 @@ export function parseMapCsv(text: string): MapMatrix {
   return { data, width, height };
 }
 
+function parseFiniteNumber(raw: string | undefined): number {
+  if (raw === undefined) return Number.NaN;
+  const trimmed = raw.trim();
+  if (trimmed === '' || trimmed.toLowerCase() === 'nan') return Number.NaN;
+  const val = Number(trimmed);
+  return Number.isFinite(val) ? val : Number.NaN;
+}
+
 /**
  * Parses Scan_Parameters_and_Analysis.csv.
  */
@@ -117,12 +125,12 @@ export function parseScanTableCsv(text: string): ScanTableData {
   for (let i = 1; i < lines.length; i++) {
     const parts = lines[i]!.split(',').map((s) => s.trim());
     if (parts.length < 4) continue;
-    const id = Number(parts[0]);
-    const xMm = Number(parts[2]);
-    const yMm = Number(parts[3]);
-    const shift = parts[4] !== undefined ? Number(parts[4]) : Number.NaN;
-    const fwhm = parts[5] !== undefined ? Number(parts[5]) : Number.NaN;
-    const amplitude = parts[6] !== undefined ? Number(parts[6]) : Number.NaN;
+    const id = parseFiniteNumber(parts[0]);
+    const xMm = parseFiniteNumber(parts[2]);
+    const yMm = parseFiniteNumber(parts[3]);
+    const shift = parseFiniteNumber(parts[4]);
+    const fwhm = parseFiniteNumber(parts[5]);
+    const amplitude = parseFiniteNumber(parts[6]);
     if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) continue;
 
     // Round to 6 decimals to avoid float noise when counting unique positions
@@ -176,8 +184,7 @@ export function parseFitParamsCsv(text: string): FitParamsData {
     const eqIdx = line.indexOf('=');
     if (eqIdx === -1) continue;
     const key = line.slice(0, eqIdx).trim().toLowerCase();
-    const valStr = line.slice(eqIdx + 1).trim();
-    const val = Number(valStr);
+    const val = parseFiniteNumber(line.slice(eqIdx + 1));
     if (!Number.isFinite(val)) continue;
 
     if (key === 'x center, px' || key === 'x center') {
@@ -213,7 +220,7 @@ export interface DiscoveredAcquisition {
     amplitudeMap: File;
     scanTable: File;
     fitParams: File;
-    bfImage: File;
+    bfImage?: File;
     frontPanel?: File;
     spectraFiles: Map<number, File>;
   };
@@ -339,7 +346,6 @@ export function discoverAcquisitions(fileList: FileList | InputFileItem[]): Disc
         frontPanel = f;
       }
     }
-    if (!bfImage) missing.push('Full_View_Camera_Image_with_Scan_Region*.bmp');
 
     if (missing.length > 0) {
       skipped.push({ name: dirPath, reason: `Missing required file(s): ${missing.join(', ')}` });
@@ -349,7 +355,7 @@ export function discoverAcquisitions(fileList: FileList | InputFileItem[]): Disc
     const parts = dirPath.split('/');
     const folderName = parts[parts.length - 1] ?? dirPath;
     const ts = parseFolderTimestamp(folderName);
-    const coords = parseBfFilenameCoords(bfImage!.name);
+    const coords = parseBfFilenameCoords(bfImage?.name ?? frontPanel?.name ?? '');
 
     rawAcqs.push({
       folderName,
@@ -365,7 +371,7 @@ export function discoverAcquisitions(fileList: FileList | InputFileItem[]): Disc
         amplitudeMap: fMap.get('Amplitude_Map.csv')!,
         scanTable: fMap.get('Scan_Parameters_and_Analysis.csv')!,
         fitParams: fMap.get('Scan Fitting Parameters.csv')!,
-        bfImage: bfImage!,
+        bfImage,
         frontPanel,
         spectraFiles: spectraByParentDir.get(dirPath) ?? new Map<number, File>(),
       },

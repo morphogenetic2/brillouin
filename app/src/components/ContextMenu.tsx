@@ -3,6 +3,7 @@ import React, { useEffect, useRef } from 'react';
 export interface ContextMenuItem {
   label: string;
   disabled?: boolean;
+  danger?: boolean;
   dividerBefore?: boolean;
   onClick: () => void;
 }
@@ -52,7 +53,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }
           <button
             type="button"
             role="menuitem"
-            className="context-menu-item"
+            className={`context-menu-item${item.danger ? ' danger' : ''}`}
             disabled={item.disabled}
             onClick={() => {
               onClose();

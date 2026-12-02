@@ -9,6 +9,7 @@ import { readFrontPanelScale } from '../core/frontPanel';
 import {
   buildGridGeometry,
   buildInpaintedGrayscale,
+  buildMapOnlySpace,
   detectYellowFrame,
   validateFrameCentre,
 } from '../core/geometry';
@@ -30,9 +31,31 @@ interface CachedSlice {
   N: number;
   nx: number;
   ny: number;
+  stepMm: number;
   shiftMap: Float64Array;
   fwhmMap: Float64Array;
   amplitudeMap: Float64Array;
+}
+
+function padMapToSquare(
+  parsed: { data: Float64Array; width: number; height: number },
+  N: number,
+): Float64Array {
+  if (parsed.width === N && parsed.height === N) {
+    return parsed.data;
+  }
+  const out = new Float64Array(N * N);
+  out.fill(Number.NaN);
+  const copyW = Math.min(parsed.width, N);
+  const copyH = Math.min(parsed.height, N);
+  for (let r = 0; r < copyH; r++) {
+    const srcOff = r * parsed.width;
+    const dstOff = r * N;
+    for (let c = 0; c < copyW; c++) {
+      out[dstOff + c] = parsed.data[srcOff + c]!;
+    }
+  }
+  return out;
 }
 
 const cache = new Map<string, CachedSlice>();
@@ -76,24 +99,49 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
         break;
       }
 
+      case 'removeSlice': {
+        cache.delete(req.sliceId);
+        post({ type: 'removeSliceResult', requestId: req.requestId, sliceId: req.sliceId });
+        break;
+      }
+
+      case 'hydrateSlice': {
+        cache.set(req.sliceId, {
+          width: req.width,
+          height: req.height,
+          inpaintedGray: req.inpaintedGray,
+          N: req.N,
+          nx: req.nx,
+          ny: req.ny,
+          stepMm: req.stepMm,
+          shiftMap: req.shiftMap,
+          fwhmMap: req.fwhmMap,
+          amplitudeMap: req.amplitudeMap,
+        });
+        post({ type: 'hydrateSliceResult', requestId: req.requestId, sliceId: req.sliceId });
+        break;
+      }
+
       case 'loadSlice': {
         const shiftParsed = parseMapCsv(req.shiftCsv);
         const fwhmParsed = parseMapCsv(req.fwhmCsv);
         const ampParsed = parseMapCsv(req.amplitudeCsv);
         const scanTable = parseScanTableCsv(req.scanTableCsv);
         const fitParams = parseFitParamsCsv(req.fitParamsCsv);
-        const bf = decodeBmp(req.bfBmpBuffer);
 
-        const N = shiftParsed.width;
-        const nx = Math.max(1, Math.min(N, scanTable.nx || N));
-        const ny = Math.max(1, Math.min(N, scanTable.ny || shiftParsed.height));
-
-        const detectedFrame = detectYellowFrame(bf.rgba, bf.width, bf.height);
-        const centreOk = detectedFrame
-          ? validateFrameCentre(detectedFrame, fitParams.fitCenterX, fitParams.fitCenterY)
-          : true;
-
-        const inpaintedGray = buildInpaintedGrayscale(bf.rgba, bf.width, bf.height);
+        const N = Math.max(
+          shiftParsed.width,
+          shiftParsed.height,
+          fwhmParsed.width,
+          fwhmParsed.height,
+          ampParsed.width,
+          ampParsed.height,
+        );
+        const nx = Math.max(1, Math.min(shiftParsed.width, scanTable.nx || shiftParsed.width));
+        const ny = Math.max(1, Math.min(shiftParsed.height, scanTable.ny || shiftParsed.height));
+        const shiftData = padMapToSquare(shiftParsed, N);
+        const fwhmData = padMapToSquare(fwhmParsed, N);
+        const ampData = padMapToSquare(ampParsed, N);
 
         let panelPxPerMm: number | null = null;
         let panelRawText = '';
@@ -111,26 +159,76 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
           panelCropHeight = fpRes.cropHeight;
         }
 
+        const hasBfImage = Boolean(req.bfBmpBuffer);
+        let bfWidth: number;
+        let bfHeight: number;
+        let bfRgba: Uint8ClampedArray;
+        let inpaintedGray: Uint8Array;
+        let detectedFrame = null;
+        let centreOk = true;
+
+        if (req.bfBmpBuffer) {
+          const bf = decodeBmp(req.bfBmpBuffer);
+          bfWidth = bf.width;
+          bfHeight = bf.height;
+          bfRgba = bf.rgba;
+          detectedFrame = detectYellowFrame(bf.rgba, bf.width, bf.height);
+          centreOk = detectedFrame
+            ? validateFrameCentre(detectedFrame, fitParams.fitCenterX, fitParams.fitCenterY)
+            : true;
+          inpaintedGray = buildInpaintedGrayscale(bf.rgba, bf.width, bf.height);
+        } else {
+          // Synthesize a clean dark placeholder canvas large enough to hold the fit-centre grid
+          const estSide =
+            panelPxPerMm !== null && panelPxPerMm > 0 && scanTable.stepMm > 0 && N > 1
+              ? Math.max(N + 1, Math.round(scanTable.stepMm * (N - 1) * panelPxPerMm))
+              : Math.max(400, N * 8);
+          const validFitCenter =
+            fitParams.fitCenterX !== null &&
+            fitParams.fitCenterY !== null &&
+            fitParams.fitCenterX > 0 &&
+            fitParams.fitCenterY > 0 &&
+            fitParams.fitCenterX <= 4096 &&
+            fitParams.fitCenterY <= 4096;
+          bfWidth = validFitCenter
+            ? Math.max(512, Math.min(4096, Math.ceil(fitParams.fitCenterX! + estSide / 2 + 64)))
+            : Math.max(512, Math.min(4096, estSide + 64));
+          bfHeight = validFitCenter
+            ? Math.max(512, Math.min(4096, Math.ceil(fitParams.fitCenterY! + estSide / 2 + 64)))
+            : Math.max(512, Math.min(4096, estSide + 64));
+          const pixelCount = bfWidth * bfHeight;
+          bfRgba = new Uint8ClampedArray(pixelCount * 4);
+          for (let i = 0; i < pixelCount; i++) {
+            const p = i * 4;
+            bfRgba[p] = 11;
+            bfRgba[p + 1] = 18;
+            bfRgba[p + 2] = 32;
+            bfRgba[p + 3] = 255;
+          }
+          inpaintedGray = new Uint8Array(pixelCount).fill(16);
+        }
+
         cache.set(req.sliceId, {
-          width: bf.width,
-          height: bf.height,
+          width: bfWidth,
+          height: bfHeight,
           inpaintedGray,
           N,
           nx,
           ny,
-          shiftMap: shiftParsed.data,
-          fwhmMap: fwhmParsed.data,
-          amplitudeMap: ampParsed.data,
+          stepMm: scanTable.stepMm,
+          shiftMap: shiftData,
+          fwhmMap: fwhmData,
+          amplitudeMap: ampData,
         });
 
         // Copy arrays we keep in worker cache before transferring main-thread copies
         const grayCopy = new Uint8Array(inpaintedGray);
-        const shiftCopy = new Float64Array(shiftParsed.data);
-        const fwhmCopy = new Float64Array(fwhmParsed.data);
-        const ampCopy = new Float64Array(ampParsed.data);
+        const shiftCopy = new Float64Array(shiftData);
+        const fwhmCopy = new Float64Array(fwhmData);
+        const ampCopy = new Float64Array(ampData);
 
         const transfers: Transferable[] = [
-          bf.rgba.buffer,
+          bfRgba.buffer,
           grayCopy.buffer,
           shiftCopy.buffer,
           fwhmCopy.buffer,
@@ -144,9 +242,10 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
             requestId: req.requestId,
             payload: {
               sliceId: req.sliceId,
-              width: bf.width,
-              height: bf.height,
-              bfRgba: bf.rgba,
+              hasBfImage,
+              width: bfWidth,
+              height: bfHeight,
+              bfRgba,
               inpaintedGray: grayCopy,
               detectedFrame,
               fitCenterX: fitParams.fitCenterX,
@@ -179,10 +278,26 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
         if (!cached) {
           throw new Error(`Slice "${req.sliceId}" is not loaded in worker`);
         }
-        const geom = req.frame
-          ? buildGridGeometry(req.frame, cached.N, cached.nx, cached.ny, cached.width, cached.height)
-          : null;
-        const source: ThresholdSource = req.histogramSource ?? 'brightfield';
+        const geom = req.mapOnly
+          ? (() => {
+              const space = buildMapOnlySpace(cached.N);
+              return buildGridGeometry(
+                space.frame,
+                cached.N,
+                cached.nx,
+                cached.ny,
+                space.width,
+                space.height,
+              );
+            })()
+          : req.frame
+            ? buildGridGeometry(req.frame, cached.N, cached.nx, cached.ny, cached.width, cached.height)
+            : null;
+        const source: ThresholdSource = req.mapOnly
+          ? req.histogramSource && req.histogramSource !== 'brightfield'
+            ? req.histogramSource
+            : 'shift'
+          : (req.histogramSource ?? 'brightfield');
         const hist = computeHistogramForSource(cached, geom, req.cropHistogram, source);
         post(
           {
@@ -207,21 +322,43 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
           throw new Error(`Slice "${req.sliceId}" is not loaded in worker`);
         }
 
-        const geom = req.frame
-          ? buildGridGeometry(req.frame, cached.N, cached.nx, cached.ny, cached.width, cached.height)
-          : null;
+        const mapOnlySpace = req.mapOnly ? buildMapOnlySpace(cached.N) : null;
+        const maskWidth = mapOnlySpace ? mapOnlySpace.width : cached.width;
+        const maskHeight = mapOnlySpace ? mapOnlySpace.height : cached.height;
+        const grayForReplay = mapOnlySpace
+          ? new Uint8Array(maskWidth * maskHeight)
+          : cached.inpaintedGray;
+        const effectivePxPerMm =
+          mapOnlySpace && cached.stepMm > 0 ? mapOnlySpace.cellPx / cached.stepMm : req.pxPerMm;
 
-        const source: ThresholdSource = req.histogramSource ?? 'brightfield';
+        const geom = mapOnlySpace
+          ? buildGridGeometry(
+              mapOnlySpace.frame,
+              cached.N,
+              cached.nx,
+              cached.ny,
+              maskWidth,
+              maskHeight,
+            )
+          : req.frame
+            ? buildGridGeometry(req.frame, cached.N, cached.nx, cached.ny, cached.width, cached.height)
+            : null;
+
+        const source: ThresholdSource = req.mapOnly
+          ? req.histogramSource && req.histogramSource !== 'brightfield'
+            ? req.histogramSource
+            : 'shift'
+          : (req.histogramSource ?? 'brightfield');
         const hist = req.skipHistogram
           ? null
           : computeHistogramForSource(cached, geom, req.cropHistogram, source);
 
         const replayed = replayMaskOps(
-          cached.inpaintedGray,
-          cached.width,
-          cached.height,
+          grayForReplay,
+          maskWidth,
+          maskHeight,
           req.ops,
-          req.pxPerMm,
+          effectivePxPerMm,
           geom
             ? {
                 geom,
@@ -242,15 +379,15 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
           if (req.settings.maskDownsampleMode === 'fiji-bilinear') {
             const fgDown = computeBilinearDownsampledMask(
               replayed.foregroundMask,
-              cached.width,
-              cached.height,
+              maskWidth,
+              maskHeight,
               geom,
             );
             const exDown = replayed.hasManualExclude
               ? computeBilinearDownsampledMask(
                   replayed.excludeMask,
-                  cached.width,
-                  cached.height,
+                  maskWidth,
+                  maskHeight,
                   geom,
                 )
               : null;
@@ -258,12 +395,12 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
           } else {
             const fgCov = computeCellCoverage(
               replayed.foregroundMask,
-              cached.width,
-              cached.height,
+              maskWidth,
+              maskHeight,
               geom,
             );
             const exCov = replayed.hasManualExclude
-              ? computeCellCoverage(replayed.excludeMask, cached.width, cached.height, geom)
+              ? computeCellCoverage(replayed.excludeMask, maskWidth, maskHeight, geom)
               : null;
             regions = classifyCells(fgCov, geom, req.settings, exCov);
           }
@@ -307,6 +444,8 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
               histogramSource: hist ? source : undefined,
               foregroundMask,
               excludeMask,
+              maskWidth,
+              maskHeight,
               hasManualExclude: replayed.hasManualExclude,
             },
           },

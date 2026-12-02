@@ -96,12 +96,19 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
     };
   }, [point.file]);
 
-  // Keyboard navigation: Esc closes, arrow keys step to neighboring cells
+  // Keyboard navigation: Esc closes context menu first, then modal; arrow keys step to neighboring cells
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        if (ctxMenu) {
+          setCtxMenu(null);
+        } else {
+          onClose();
+        }
       } else if (e.key === 'ArrowLeft' && canStep.left) {
         e.preventDefault();
         onStep(-1, 0);
@@ -118,7 +125,7 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, onStep, canStep]);
+  }, [onClose, onStep, canStep, ctxMenu]);
 
   const fit = useMemo(() => {
     if (!rawSpectrum || rawSpectrum.wavelengthNm.length === 0) return null;
@@ -291,8 +298,17 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
     }
   };
 
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+    };
+  }, []);
+
   const handleModalResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    resizeCleanupRef.current?.();
     const shell = shellRef.current;
     if (!shell) return;
     const rect = shell.getBoundingClientRect();
@@ -313,14 +329,25 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
     };
 
     const onMove = (ev: PointerEvent) => setModalSize(calcSize(ev));
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      resizeCleanupRef.current = null;
+    };
     const onUp = (ev: PointerEvent) => {
       setModalSize(calcSize(ev));
       setIsResizingModal(false);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      cleanup();
+    };
+    const onCancel = () => {
+      setIsResizingModal(false);
+      cleanup();
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    resizeCleanupRef.current = cleanup;
   };
 
   const shellStyle: React.CSSProperties | undefined = isFullscreen

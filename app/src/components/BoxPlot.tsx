@@ -140,18 +140,29 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
               stroke={color}
               strokeWidth={3}
             />
-            {/* Outliers */}
-            {box.outliers.map((o, idx) => (
-              <circle
-                key={idx}
-                cx={cx}
-                cy={yToPx(o)}
-                r={3}
-                fill="none"
-                stroke={color}
-                strokeWidth={1.4}
-              />
-            ))}
+            {/* Outliers (deduplicated at 0.5px vertical resolution for large maps) */}
+            {(() => {
+              const seenY = new Set<number>();
+              const circles: React.ReactNode[] = [];
+              for (let idx = 0; idx < box.outliers.length; idx++) {
+                const py = yToPx(box.outliers[idx]!);
+                const bucket = Math.round(py * 2);
+                if (seenY.has(bucket)) continue;
+                seenY.add(bucket);
+                circles.push(
+                  <circle
+                    key={idx}
+                    cx={cx}
+                    cy={py}
+                    r={3}
+                    fill="none"
+                    stroke={color}
+                    strokeWidth={1.4}
+                  />,
+                );
+              }
+              return circles;
+            })()}
           </>
         )}
         <text

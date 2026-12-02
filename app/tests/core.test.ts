@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildBatchPlan } from '../src/core/batch';
+import { decodeBmp } from '../src/core/bmp';
 import {
   COLORMAP_OPTIONS,
   colormapCssGradient,
@@ -17,6 +18,8 @@ import { checkScaleAgreement } from '../src/core/frontPanel';
 import {
   buildGridGeometry,
   buildInpaintedGrayscale,
+  buildMapOnlySpace,
+  computeAutoFitCentreFrame,
   detectYellowFrame,
   validateFrameCentre,
 } from '../src/core/geometry';
@@ -26,10 +29,18 @@ import {
   getLastThreshold,
   getLastThresholdForSource,
   replayMaskOps,
+  updateLastThresholdPolarity,
   upsertMapThresholdOp,
   upsertThresholdOp,
 } from '../src/core/maskOps';
-import { parseBfFilenameCoords, parseFolderTimestamp } from '../src/core/parsers';
+import {
+  discoverAcquisitions,
+  parseBfFilenameCoords,
+  parseFitParamsCsv,
+  parseFolderTimestamp,
+  parseScanTableCsv,
+} from '../src/core/parsers';
+import { parseSpectrumCsv } from '../src/core/spectrum';
 import { parseSession, serializeSession } from '../src/core/session';
 import {
   computeBoxPlotStats,
@@ -658,5 +669,227 @@ describe('exports, batch plan, and session', () => {
     expect(getColormapOverlayStyle('gray').useGreenBlue).toBe(true);
     expect(getColormapOverlayStyle('viridis').useGreenBlue).toBe(false);
     expect(getColormapOverlayStyle('cividis').useGreenBlue).toBe(false);
+  });
+});
+
+describe('bugfix regressions', () => {
+  it('does not parse empty CSV cells as 0 in scan table, fit params, or spectrum parsers', () => {
+    const scanCsv = [
+      'ID,Time,X (mm),Y (mm),Shift,FWHM,Ampl',
+      '0,12:00:00,0.010,0.020,6.2,0.8,1000',
+      '1,12:00:01,,,6.3,0.9,900',
+      '2,12:00:02,0.016,0.020,,,',
+    ].join('\n');
+    const scan = parseScanTableCsv(scanCsv);
+    expect(scan.rows).toHaveLength(2);
+    expect(scan.xValuesMm).toEqual([0.01, 0.016]);
+    expect(scan.yValuesMm).toEqual([0.02]);
+    expect(Number.isNaN(scan.rows[1]!.shift)).toBe(true);
+    expect(Number.isNaN(scan.rows[1]!.fwhm)).toBe(true);
+    expect(Number.isNaN(scan.rows[1]!.amplitude)).toBe(true);
+
+    const fit = parseFitParamsCsv('X Center, px = \nY Center, px = 512.5\nLaser Wavelength, nm = ');
+    expect(fit.fitCenterX).toBeNull();
+    expect(fit.fitCenterY).toBe(512.5);
+    expect(fit.laserWavelengthNm).toBeNull();
+
+    const spec = parseSpectrumCsv('660.0,100\n,\n660.1,\n,50\n660.2,120');
+    expect(Array.from(spec.wavelengthNm)).toEqual([660.0, 660.2]);
+    expect(Array.from(spec.amplitude)).toEqual([100, 120]);
+  });
+
+  it('updates threshold polarity in-place without wiping subsequent strokes', () => {
+    const stroke: MaskOp = { type: 'stroke', points: [{ x: 2, y: 2 }], radius: 2, value: 1 };
+    const ops: MaskOp[] = [{ type: 'threshold', threshold: 100, object: 'dark' }, stroke];
+    const flipped = updateLastThresholdPolarity(ops, 'brightfield', 'bright');
+    expect(flipped).toEqual([{ type: 'threshold', threshold: 100, object: 'bright' }, stroke]);
+    // Different source returns null
+    expect(updateLastThresholdPolarity(ops, 'shift', 'dark')).toBeNull();
+  });
+
+  it('keeps foregroundMask disjoint from excludeMask across threshold, invert, and fillHoles', () => {
+    const w = 10;
+    const h = 10;
+    const gray = new Uint8Array(w * h).fill(50);
+    const exStroke: MaskOp = {
+      type: 'stroke',
+      points: [{ x: 5, y: 5 }],
+      radius: 2,
+      value: 1,
+      target: 'excluded',
+    };
+
+    const afterThresh = replayMaskOps(
+      gray,
+      w,
+      h,
+      [exStroke, { type: 'threshold', threshold: 100, object: 'dark' }],
+      null,
+    );
+    expect(afterThresh.excludeMask[5 * w + 5]).toBe(1);
+    expect(afterThresh.foregroundMask[5 * w + 5]).toBe(0);
+
+    const afterInvert = replayMaskOps(gray, w, h, [exStroke, { type: 'invert' }], null);
+    expect(afterInvert.excludeMask[5 * w + 5]).toBe(1);
+    expect(afterInvert.foregroundMask[5 * w + 5]).toBe(0);
+    expect(afterInvert.foregroundMask[0]).toBe(1);
+  });
+
+  it('returns the constant intensity for uniform images in computeHistogramAndOtsu', () => {
+    const gray = new Uint8Array(16).fill(180);
+    const hist = computeHistogramAndOtsu(gray, 4, 4);
+    expect(hist.otsuThreshold).toBe(180);
+  });
+
+  it('decodes 32-bit BI_BITFIELDS BMP respecting custom RGB channel masks', () => {
+    // 1x1 32-bit BI_BITFIELDS (compression=3) BMP with RGBA masks (R=0xFF, G=0xFF00, B=0xFF0000)
+    const buf = new ArrayBuffer(70);
+    const view = new DataView(buf);
+    const bytes = new Uint8Array(buf);
+    bytes[0] = 0x42; // 'B'
+    bytes[1] = 0x4d; // 'M'
+    view.setUint32(2, 70, true);
+    view.setUint32(10, 66, true); // dataOffset (14 + 40 + 12 bitfields)
+    view.setUint32(14, 40, true); // BITMAPINFOHEADER
+    view.setInt32(18, 1, true); // width
+    view.setInt32(22, -1, true); // top-down height=1
+    view.setUint16(26, 1, true); // planes
+    view.setUint16(28, 32, true); // bpp
+    view.setUint32(30, 3, true); // BI_BITFIELDS
+    // Bitfield masks at offset 54: R=0x000000FF, G=0x0000FF00, B=0x00FF0000
+    view.setUint32(54, 0x000000ff, true);
+    view.setUint32(58, 0x0000ff00, true);
+    view.setUint32(62, 0x00ff0000, true);
+    // Pixel at offset 66: R=10, G=20, B=30, A=255
+    view.setUint32(66, 0xff1e140a, true);
+
+    const img = decodeBmp(buf);
+    expect(img.width).toBe(1);
+    expect(img.height).toBe(1);
+    expect(Array.from(img.rgba)).toEqual([10, 20, 30, 255]);
+  });
+
+  it('auto-places a valid fit-centre frame when no yellow frame or BF image is present', () => {
+    // With fit centre and px/mm scale (matches LightMachinery geometry)
+    const frameWithScale = computeAutoFitCentreFrame({
+      fitCenterX: 980.5,
+      fitCenterY: 941.5,
+      effectivePxPerMm: 3134.2,
+      stepMm: 0.006,
+      N: 27,
+      imgWidth: 2048,
+      imgHeight: 2048,
+    });
+    expect(frameWithScale).toEqual({ left: 736, top: 697, right: 1225, bottom: 1186 });
+    expect(validateFrameCentre(frameWithScale!, 980.5, 941.5, 2)).toBe(true);
+    expect(checkScaleAgreement(3134.2, frameWithScale, 0.006, 27)).toBe(true);
+
+    // Without px/mm scale: falls back to sensible default side centred on fit centre
+    const frameNoScale = computeAutoFitCentreFrame({
+      fitCenterX: 1000,
+      fitCenterY: 900,
+      effectivePxPerMm: null,
+      stepMm: 0.006,
+      N: 27,
+      imgWidth: 2048,
+      imgHeight: 2048,
+    });
+    expect(frameNoScale).not.toBeNull();
+    expect(validateFrameCentre(frameNoScale!, 1000, 900, 2)).toBe(true);
+    expect(frameNoScale!.right - frameNoScale!.left).toBe(400);
+
+    // Without fit centre: centres on the image
+    const frameNoFit = computeAutoFitCentreFrame({
+      fitCenterX: null,
+      fitCenterY: null,
+      effectivePxPerMm: null,
+      stepMm: 0.006,
+      N: 20,
+      imgWidth: 512,
+      imgHeight: 512,
+    });
+    expect(frameNoFit).not.toBeNull();
+    expect((frameNoFit!.left + frameNoFit!.right) / 2).toBeCloseTo(256, 1);
+    expect((frameNoFit!.top + frameNoFit!.bottom) / 2).toBeCloseTo(256, 1);
+  });
+
+  it('discovers acquisitions without a brightfield BMP and recovers Zabs from Front Panel filename', () => {
+    const mkFile = (name: string) => new File([''], name);
+    const items = [
+      { file: mkFile('Shift_Map.csv'), relativePath: '30-10-2025_15-29-43/Shift_Map.csv' },
+      { file: mkFile('FWHM_Map.csv'), relativePath: '30-10-2025_15-29-43/FWHM_Map.csv' },
+      { file: mkFile('Amplitude_Map.csv'), relativePath: '30-10-2025_15-29-43/Amplitude_Map.csv' },
+      {
+        file: mkFile('Scan_Parameters_and_Analysis.csv'),
+        relativePath: '30-10-2025_15-29-43/Scan_Parameters_and_Analysis.csv',
+      },
+      {
+        file: mkFile('Scan Fitting Parameters.csv'),
+        relativePath: '30-10-2025_15-29-43/Scan Fitting Parameters.csv',
+      },
+      {
+        file: mkFile(
+          'Front_Panel_Image__Xabs_-5171.40 __Yabs_812.60 __Zabs_2917.21__30-10-2025_15-29-43.bmp',
+        ),
+        relativePath:
+          '30-10-2025_15-29-43/Front_Panel_Image__Xabs_-5171.40 __Yabs_812.60 __Zabs_2917.21__30-10-2025_15-29-43.bmp',
+      },
+    ];
+    const { acquisitions, skipped } = discoverAcquisitions(items);
+    expect(skipped).toHaveLength(0);
+    expect(acquisitions).toHaveLength(1);
+    expect(acquisitions[0]!.files.bfImage).toBeUndefined();
+    expect(acquisitions[0]!.xAbs).toBeCloseTo(-5171.4, 5);
+    expect(acquisitions[0]!.yAbs).toBeCloseTo(812.6, 5);
+    expect(acquisitions[0]!.zAbs).toBeCloseTo(2917.21, 5);
+  });
+
+  it('builds an uncropped full-resolution coordinate space for map-only mode', () => {
+    const space = buildMapOnlySpace(27);
+    const geom = buildGridGeometry(space.frame, 27, 27, 14, space.width, space.height);
+    expect(geom.cellStep).toBe(space.cellPx);
+    expect(geom.interiorLeft).toBe(1);
+    expect(geom.interiorTop).toBe(1);
+    expect(geom.cropRect).toEqual({
+      x: 1,
+      y: 1,
+      width: 27 * space.cellPx,
+      height: 14 * space.cellPx,
+    });
+    // Full-map mask yields 100% coverage on every measured cell with zero edge clipping
+    const fullMask = new Uint8Array(space.width * space.height).fill(1);
+    const cov = computeCellCoverage(fullMask, space.width, space.height, geom);
+    for (let j = 0; j < 14; j++) {
+      for (let i = 0; i < 27; i++) {
+        expect(cov[j * 27 + i]).toBeCloseTo(1, 5);
+      }
+    }
+  });
+
+  it('computes exact non-cascading Chebyshev erosion bands quickly on a 200x200 map', () => {
+    const N = 200;
+    const space = buildMapOnlySpace(N);
+    const geom = buildGridGeometry(space.frame, N, N, N, space.width, space.height);
+    const cov = new Float32Array(N * N);
+    // Central 40x40 square [80..119] x [80..119] as foreground
+    for (let j = 80; j < 120; j++) {
+      for (let i = 80; i < 120; i++) {
+        cov[j * N + i] = 1;
+      }
+    }
+    const regions = classifyCells(cov, geom, {
+      ...DEFAULT_SLICE_SETTINGS,
+      bandFgCells: 5,
+      bandBgCells: 3,
+    });
+    // Deep interior [85..114] x [85..114] stays Foreground (30x30 = 900 cells)
+    expect(regions[85 * N + 85]).toBe(RegionCode.Foreground);
+    expect(regions[114 * N + 114]).toBe(RegionCode.Foreground);
+    // FG band [80..84] becomes Excluded
+    expect(regions[84 * N + 100]).toBe(RegionCode.Excluded);
+    expect(regions[80 * N + 100]).toBe(RegionCode.Excluded);
+    // BG band [77..79] becomes Excluded, [76] stays Background
+    expect(regions[77 * N + 100]).toBe(RegionCode.Excluded);
+    expect(regions[76 * N + 100]).toBe(RegionCode.Background);
   });
 });

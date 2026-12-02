@@ -96,15 +96,85 @@ export function frameAtFitCentre(
   fitCenterY: number,
   sidePx: number,
 ): FrameRect {
-  const half = Math.floor(sidePx / 2);
-  const left = Math.round(fitCenterX - half);
-  const top = Math.round(fitCenterY - half);
   const side = Math.max(2, Math.round(sidePx));
+  const left = Math.round(fitCenterX - side / 2);
+  const top = Math.round(fitCenterY - side / 2);
   return {
     left,
     top,
     right: left + side,
     bottom: top + side,
+  };
+}
+
+export interface AutoFrameParams {
+  fitCenterX: number | null;
+  fitCenterY: number | null;
+  effectivePxPerMm: number | null;
+  stepMm: number;
+  N: number;
+  imgWidth: number;
+  imgHeight: number;
+}
+
+/**
+ * Automatically computes a square frame centred on (fitCenterX, fitCenterY)
+ * (or the image centre if fit centre is unavailable) when no yellow frame is
+ * detected or no brightfield reference image is present.
+ */
+export function computeAutoFitCentreFrame(params: AutoFrameParams): FrameRect | null {
+  const { fitCenterX, fitCenterY, effectivePxPerMm, stepMm, N, imgWidth, imgHeight } = params;
+  if (imgWidth < 4 || imgHeight < 4) return null;
+
+  const hasFitCenter =
+    fitCenterX !== null &&
+    fitCenterY !== null &&
+    Number.isFinite(fitCenterX) &&
+    Number.isFinite(fitCenterY);
+  const cx = hasFitCenter ? fitCenterX : imgWidth / 2;
+  const cy = hasFitCenter ? fitCenterY : imgHeight / 2;
+
+  const hasScaleSize =
+    effectivePxPerMm !== null &&
+    Number.isFinite(effectivePxPerMm) &&
+    effectivePxPerMm > 0 &&
+    stepMm > 0 &&
+    N > 1;
+
+  const maxImgSide = Math.max(2, Math.min(imgWidth, imgHeight) - 2);
+  const fallbackSide = Math.min(Math.max(400, N * 8), maxImgSide);
+  const rawSide = hasScaleSize ? Math.round(stepMm * (N - 1) * effectivePxPerMm) : fallbackSide;
+  const sidePx = Math.max(Math.max(2, N + 1), rawSide);
+
+  return frameAtFitCentre(cx, cy, sidePx);
+}
+
+export interface MapOnlySpace {
+  width: number;
+  height: number;
+  frame: FrameRect;
+  cellPx: number;
+}
+
+/**
+ * Builds a dedicated, uncropped pixel coordinate space for "map-only" mode
+ * (when the brightfield image is dismissed), sized so each of the N×N cells
+ * maps to an exact integer cellPx×cellPx block strictly inside the canvas.
+ */
+export function buildMapOnlySpace(N: number): MapOnlySpace {
+  const safeN = Math.max(1, N);
+  const cellPx = Math.max(2, Math.min(32, Math.floor(1024 / safeN)));
+  const interior = safeN * cellPx;
+  return {
+    width: interior + 2,
+    height: interior + 2,
+    frame: {
+      left: 0,
+      top: 0,
+      right: interior + 1,
+      bottom: interior + 1,
+    },
+    cellPx,
   };
 }
 

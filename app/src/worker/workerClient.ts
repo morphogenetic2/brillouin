@@ -21,8 +21,22 @@ export interface LoadSliceArgs {
   amplitudeCsv: string;
   scanTableCsv: string;
   fitParamsCsv: string;
-  bfBmpBuffer: ArrayBuffer;
+  bfBmpBuffer?: ArrayBuffer;
   frontPanelBmpBuffer?: ArrayBuffer;
+}
+
+export interface HydrateSliceArgs {
+  sliceId: string;
+  width: number;
+  height: number;
+  inpaintedGray: Uint8Array;
+  N: number;
+  nx: number;
+  ny: number;
+  stepMm: number;
+  shiftMap: Float64Array;
+  fwhmMap: Float64Array;
+  amplitudeMap: Float64Array;
 }
 
 export interface AnalyzeSliceArgs {
@@ -35,6 +49,7 @@ export interface AnalyzeSliceArgs {
   histogramSource?: ThresholdSource;
   returnMasks: boolean;
   skipHistogram?: boolean;
+  mapOnly?: boolean;
 }
 
 /**
@@ -49,6 +64,7 @@ export class AnalysisWorkerClient {
   private nextRequestId = 1;
   private pending = new Map<number, PendingEntry>();
   private latestAnalyzeSeq = new Map<string, number>();
+  private loadedSlices = new Set<string>();
 
   private ensureWorker(): Worker {
     if (this.worker) return this.worker;
@@ -65,11 +81,18 @@ export class AnalysisWorkerClient {
       if (msg.type === 'error') {
         entry.reject(new Error(msg.message));
       } else if (msg.type === 'loadSliceResult') {
+        this.loadedSlices.add(msg.payload.sliceId);
         entry.resolve(msg.payload);
+      } else if (msg.type === 'hydrateSliceResult') {
+        this.loadedSlices.add(msg.sliceId);
+        entry.resolve(undefined);
       } else if (msg.type === 'analyzeSliceResult') {
         entry.resolve(msg.payload);
       } else if (msg.type === 'computeOtsuResult') {
         entry.resolve(msg.payload);
+      } else if (msg.type === 'removeSliceResult') {
+        this.loadedSlices.delete(msg.sliceId);
+        entry.resolve(undefined);
       } else if (msg.type === 'clearAllResult') {
         entry.resolve(undefined);
       }
@@ -97,6 +120,38 @@ export class AnalysisWorkerClient {
       entry.reject(reason);
     }
     this.pending.clear();
+    this.loadedSlices.clear();
+  }
+
+  hasSlice(sliceId: string): boolean {
+    return this.worker !== null && this.loadedSlices.has(sliceId);
+  }
+
+  async hydrateSlice(args: HydrateSliceArgs): Promise<void> {
+    const requestId = this.nextRequestId++;
+    const grayCopy = new Uint8Array(args.inpaintedGray);
+    const shiftCopy = new Float64Array(args.shiftMap);
+    const fwhmCopy = new Float64Array(args.fwhmMap);
+    const ampCopy = new Float64Array(args.amplitudeMap);
+    await this.send<void>(
+      {
+        type: 'hydrateSlice',
+        requestId,
+        sliceId: args.sliceId,
+        width: args.width,
+        height: args.height,
+        inpaintedGray: grayCopy,
+        N: args.N,
+        nx: args.nx,
+        ny: args.ny,
+        stepMm: args.stepMm,
+        shiftMap: shiftCopy,
+        fwhmMap: fwhmCopy,
+        amplitudeMap: ampCopy,
+      },
+      [grayCopy.buffer, shiftCopy.buffer, fwhmCopy.buffer, ampCopy.buffer],
+      args.sliceId,
+    );
   }
 
   private send<T>(req: WorkerRequest, transfer: Transferable[] = [], sliceId?: string): Promise<T> {
@@ -119,12 +174,22 @@ export class AnalysisWorkerClient {
   async clearAll(): Promise<void> {
     const requestId = this.nextRequestId++;
     this.latestAnalyzeSeq.clear();
+    this.loadedSlices.clear();
     await this.send<void>({ type: 'clearAll', requestId });
+  }
+
+  async removeSlice(sliceId: string): Promise<void> {
+    this.latestAnalyzeSeq.delete(sliceId);
+    this.loadedSlices.delete(sliceId);
+    if (!this.worker) return;
+    const requestId = this.nextRequestId++;
+    await this.send<void>({ type: 'removeSlice', requestId, sliceId }, [], sliceId);
   }
 
   async loadSlice(args: LoadSliceArgs): Promise<LoadSlicePayload> {
     const requestId = this.nextRequestId++;
-    const transfers: Transferable[] = [args.bfBmpBuffer];
+    const transfers: Transferable[] = [];
+    if (args.bfBmpBuffer) transfers.push(args.bfBmpBuffer);
     if (args.frontPanelBmpBuffer) transfers.push(args.frontPanelBmpBuffer);
     return this.send<LoadSlicePayload>(
       {
@@ -165,6 +230,7 @@ export class AnalysisWorkerClient {
     frame: FrameRect | null,
     cropHistogram: boolean,
     histogramSource: ThresholdSource = 'brightfield',
+    mapOnly = false,
   ): Promise<ComputeOtsuPayload> {
     const requestId = this.nextRequestId++;
     return this.send<ComputeOtsuPayload>(
@@ -175,6 +241,7 @@ export class AnalysisWorkerClient {
         frame,
         cropHistogram,
         histogramSource,
+        mapOnly,
       },
       [],
       sliceId,

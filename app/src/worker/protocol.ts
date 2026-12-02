@@ -19,7 +19,7 @@ export type WorkerRequest =
       amplitudeCsv: string;
       scanTableCsv: string;
       fitParamsCsv: string;
-      bfBmpBuffer: ArrayBuffer;
+      bfBmpBuffer?: ArrayBuffer;
       frontPanelBmpBuffer?: ArrayBuffer;
     }
   | {
@@ -34,6 +34,7 @@ export type WorkerRequest =
       histogramSource?: ThresholdSource;
       returnMasks: boolean;
       skipHistogram?: boolean;
+      mapOnly?: boolean;
     }
   | {
       type: 'computeOtsu';
@@ -42,6 +43,27 @@ export type WorkerRequest =
       frame: FrameRect | null;
       cropHistogram: boolean;
       histogramSource?: ThresholdSource;
+      mapOnly?: boolean;
+    }
+  | {
+      type: 'hydrateSlice';
+      requestId: number;
+      sliceId: string;
+      width: number;
+      height: number;
+      inpaintedGray: Uint8Array;
+      N: number;
+      nx: number;
+      ny: number;
+      stepMm: number;
+      shiftMap: Float64Array;
+      fwhmMap: Float64Array;
+      amplitudeMap: Float64Array;
+    }
+  | {
+      type: 'removeSlice';
+      requestId: number;
+      sliceId: string;
     }
   | {
       type: 'clearAll';
@@ -50,6 +72,7 @@ export type WorkerRequest =
 
 export interface LoadSlicePayload {
   sliceId: string;
+  hasBfImage: boolean;
   width: number;
   height: number;
   bfRgba: Uint8ClampedArray;
@@ -87,6 +110,8 @@ export interface AnalyzeSlicePayload {
   histogramSource?: ThresholdSource;
   foregroundMask?: Uint8Array;
   excludeMask?: Uint8Array;
+  maskWidth: number;
+  maskHeight: number;
   hasManualExclude: boolean;
 }
 
@@ -100,8 +125,10 @@ export interface ComputeOtsuPayload {
 
 export type WorkerResponse =
   | { type: 'loadSliceResult'; requestId: number; payload: LoadSlicePayload }
+  | { type: 'hydrateSliceResult'; requestId: number; sliceId: string }
   | { type: 'analyzeSliceResult'; requestId: number; payload: AnalyzeSlicePayload }
   | { type: 'computeOtsuResult'; requestId: number; payload: ComputeOtsuPayload }
+  | { type: 'removeSliceResult'; requestId: number; sliceId: string }
   | { type: 'clearAllResult'; requestId: number }
   | { type: 'error'; requestId: number; sliceId?: string; message: string };
 

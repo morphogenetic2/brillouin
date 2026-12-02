@@ -16,6 +16,15 @@ import {
 
 export type ViewerTool = 'pan' | 'brush' | 'eraser' | 'polygon' | 'lasso';
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x11223344]).buffer)[0] === 0x44;
+function packRgba(r: number, g: number, b: number, a: number): number {
+  return (
+    IS_LITTLE_ENDIAN
+      ? ((a & 0xff) << 24) | ((b & 0xff) << 16) | ((g & 0xff) << 8) | (r & 0xff)
+      : ((r & 0xff) << 24) | ((g & 0xff) << 16) | ((b & 0xff) << 8) | (a & 0xff)
+  ) >>> 0;
+}
+
 interface FileSystemEntryLike {
   isFile: boolean;
   isDirectory: boolean;
@@ -98,6 +107,8 @@ interface BFViewerProps {
   bfRgba: Uint8ClampedArray | null;
   width: number;
   height: number;
+  maskWidth: number;
+  maskHeight: number;
   frame: FrameRect | null;
   geom: GridGeometry | null;
   regions: Uint8Array | null;
@@ -109,6 +120,7 @@ interface BFViewerProps {
   eraseMode: boolean;
   brushRadius: number;
   cropToScan: boolean;
+  dismissBf: boolean;
   showMask: boolean;
   showRegions: boolean;
   showCentres: boolean;
@@ -119,12 +131,15 @@ interface BFViewerProps {
   colormap: ColormapName;
   regionOpacity: number; // 0..1
   isBusy: boolean;
+  isModalOpen?: boolean;
   onChangeRegionOpacity: (v: number) => void;
+  onSelectParamMap: (p: ParameterKey) => void;
   onCloseParamMap: () => void;
   onViewerContextMenu: (e: React.MouseEvent, cell: { i: number; j: number } | null) => void;
   onRequestOpenFolder: () => void;
   onDropFiles: (items: InputFileItem[]) => void;
   onToggleCropToScan: () => void;
+  onToggleDismissBf: () => void;
   onToggleShowMask: () => void;
   onToggleShowRegions: () => void;
   onToggleShowCentres: () => void;
@@ -137,6 +152,8 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   bfRgba,
   width,
   height,
+  maskWidth,
+  maskHeight,
   frame,
   geom,
   regions,
@@ -148,6 +165,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   eraseMode,
   brushRadius,
   cropToScan,
+  dismissBf,
   showMask,
   showRegions,
   showCentres,
@@ -158,12 +176,15 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   colormap,
   regionOpacity,
   isBusy,
+  isModalOpen = false,
   onChangeRegionOpacity,
+  onSelectParamMap,
   onCloseParamMap,
   onViewerContextMenu,
   onRequestOpenFolder,
   onDropFiles,
   onToggleCropToScan,
+  onToggleDismissBf,
   onToggleShowMask,
   onToggleShowRegions,
   onToggleShowCentres,
@@ -173,114 +194,412 @@ export const BFViewer: React.FC<BFViewerProps> = ({
 }) => {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const statusTextRef = useRef<HTMLSpanElement | null>(null);
+
+  // Cached offscreen bitmaps so interactive pointermove/zoom/pan/brush never loop over N*N cells
   const bfCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const paramMapCanvasRef = useRef<{ canvas: HTMLCanvasElement; cols: number; rows: number } | null>(
+    null,
+  );
+  const regionCacheRef = useRef<{
+    canvas: HTMLCanvasElement;
+    cols: number;
+    rows: number;
+    fgContour: Path2D | null;
+    nanHatch: Path2D | null;
+    exHatch: Path2D | null;
+  } | null>(null);
 
-  // View transform: screenX = offsetX + imgX * scale
-  const [scale, setScale] = useState(1);
-  const [offsetX, setOffsetX] = useState(0);
-  const [offsetY, setOffsetY] = useState(0);
+  // View transform & interactive drawing live in refs -> zero React re-renders during mousemove/brush/pan/zoom
   const viewRef = useRef({ scale: 1, offsetX: 0, offsetY: 0 });
-  viewRef.current = { scale, offsetX, offsetY };
+  const cursorImgRef = useRef<Point | null>(null);
+  const panStartRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
+  const draftStrokeRef = useRef<Point[] | null>(null);
+  const activeDrawRef = useRef<{ value: 0 | 1; target: MaskTarget; tool: ViewerTool }>({
+    value: 1,
+    target: 'foreground',
+    tool: 'brush',
+  });
+  const rafIdRef = useRef<number | null>(null);
+  const renderNowRef = useRef<() => void>(() => {});
+
   const [spaceHeld, setSpaceHeld] = useState(false);
-  const [cursorImg, setCursorImg] = useState<Point | null>(null);
+  const [isPanning, setIsPanning] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const dragDepthRef = useRef(0);
-  const [viewportTick, setViewportTick] = useState(0);
+  const [draftPolygon, setDraftPolygon] = useState<Point[]>([]);
+
+  const scheduleRender = useCallback(() => {
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      renderNowRef.current();
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, []);
 
   // Re-render canvas cleanly whenever the viewer container is resized
   useEffect(() => {
     const wrap = wrapRef.current;
     if (!wrap || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
-      setViewportTick((t) => t + 1);
+      scheduleRender();
     });
     ro.observe(wrap);
     return () => ro.disconnect();
-  }, []);
+  }, [scheduleRender]);
 
-  // Active drawing state
-  const [panStart, setPanStart] = useState<{ sx: number; sy: number; ox: number; oy: number } | null>(
-    null,
-  );
-  const [draftStroke, setDraftStroke] = useState<Point[] | null>(null);
-  const [draftPolygon, setDraftPolygon] = useState<Point[]>([]);
-  const [activeDrawValue, setActiveDrawValue] = useState<0 | 1>(1);
-  const [activeDrawTarget, setActiveDrawTarget] = useState<MaskTarget>('foreground');
+  // Clear in-progress drawing when switching slices
+  useEffect(() => {
+    draftStrokeRef.current = null;
+    panStartRef.current = null;
+    setIsPanning(false);
+    setDraftPolygon([]);
+    scheduleRender();
+  }, [bfRgba, scheduleRender]);
 
   // Offscreen BF image cache
   useEffect(() => {
     if (!bfRgba || width <= 0 || height <= 0) {
       bfCanvasRef.current = null;
+      scheduleRender();
       return;
     }
-    const c = document.createElement('canvas');
-    c.width = width;
-    c.height = height;
+    let c = bfCanvasRef.current;
+    if (!c || c.width !== width || c.height !== height) {
+      c = document.createElement('canvas');
+      c.width = width;
+      c.height = height;
+    }
     const ctx = c.getContext('2d')!;
     const imgData = new ImageData(new Uint8ClampedArray(bfRgba), width, height);
     ctx.putImageData(imgData, 0, 0);
     bfCanvasRef.current = c;
-  }, [bfRgba, width, height]);
+    scheduleRender();
+  }, [bfRgba, width, height, scheduleRender]);
 
-  // Offscreen mask overlay cache (colormap-aware high-contrast FG/Excluded colors)
+  // Offscreen parameter-map bitmap cache (cols x rows -> 1 drawImage call per frame!)
   useEffect(() => {
-    if ((!foregroundMask && !excludeMask) || width <= 0 || height <= 0) {
-      maskCanvasRef.current = null;
+    if (!activeParamMap || !activeParamData || !geom) {
+      paramMapCanvasRef.current = null;
+      scheduleRender();
       return;
     }
-    const c = document.createElement('canvas');
-    c.width = width;
-    c.height = height;
+    const cols = dismissBf ? geom.nx : geom.N;
+    const rows = dismissBf ? geom.ny : geom.N;
+    if (cols <= 0 || rows <= 0) {
+      paramMapCanvasRef.current = null;
+      scheduleRender();
+      return;
+    }
+
+    let minVal = activeParamRange ? activeParamRange.min : Number.POSITIVE_INFINITY;
+    let maxVal = activeParamRange ? activeParamRange.max : Number.NEGATIVE_INFINITY;
+    if (!activeParamRange) {
+      for (let j = 0; j < geom.ny; j++) {
+        const rowOff = j * geom.N;
+        for (let i = 0; i < geom.nx; i++) {
+          const v = activeParamData[rowOff + i]!;
+          if (Number.isFinite(v)) {
+            if (v < minVal) minVal = v;
+            if (v > maxVal) maxVal = v;
+          }
+        }
+      }
+    }
+    const hasRange = Number.isFinite(minVal) && Number.isFinite(maxVal);
+    const span = hasRange && maxVal > minVal ? maxVal - minVal : 1;
+
+    let c = paramMapCanvasRef.current?.canvas;
+    if (!c || c.width !== cols || c.height !== rows) {
+      c = document.createElement('canvas');
+      c.width = cols;
+      c.height = rows;
+    }
     const ctx = c.getContext('2d')!;
-    const imgData = ctx.createImageData(width, height);
-    const d = imgData.data;
-    const total = width * height;
-    const isColorMap = activeParamMap !== null;
+    const imgData = ctx.createImageData(cols, rows);
+    const u32 = new Uint32Array(imgData.data.buffer);
+    const noDataCol = packRgba(30, 41, 59, 255);
+
+    for (let j = 0; j < rows; j++) {
+      const mapRow = j * geom.N;
+      const dstRow = j * cols;
+      for (let i = 0; i < cols; i++) {
+        if (i >= geom.nx || j >= geom.ny) {
+          u32[dstRow + i] = noDataCol;
+          continue;
+        }
+        const v = activeParamData[mapRow + i]!;
+        if (!Number.isFinite(v)) {
+          u32[dstRow + i] = noDataCol;
+        } else {
+          const t = hasRange ? (v - minVal) / span : 0.5;
+          const [r, g, b] = sampleColormap(colormap, t);
+          u32[dstRow + i] = packRgba(r, g, b, 255);
+        }
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    paramMapCanvasRef.current = { canvas: c, cols, rows };
+    scheduleRender();
+  }, [activeParamMap, activeParamData, activeParamRange, geom, colormap, dismissBf, scheduleRender]);
+
+  // Offscreen region fill bitmap + cached Path2D contours/hatches (rebuilt ONLY when regions/geom/colormap change)
+  useEffect(() => {
+    if (!showRegions || !geom || !regions) {
+      regionCacheRef.current = null;
+      scheduleRender();
+      return;
+    }
+    const cols = dismissBf ? geom.nx : geom.N;
+    const rows = dismissBf ? geom.ny : geom.N;
+    if (cols <= 0 || rows <= 0) {
+      regionCacheRef.current = null;
+      scheduleRender();
+      return;
+    }
+
+    const isColorMap = activeParamMap !== null || dismissBf;
+    const mapOverlay = getColormapOverlayStyle(colormap);
+    const [fgR, fgG, fgB] = mapOverlay.fgRgb;
+
+    const fgFill = isColorMap
+      ? packRgba(fgR, fgG, fgB, Math.round(0.28 * 255))
+      : packRgba(34, 197, 94, Math.round(0.42 * 255));
+    const bgFill = isColorMap
+      ? mapOverlay.useGreenBlue
+        ? packRgba(56, 189, 248, Math.round(0.18 * 255))
+        : 0
+      : packRgba(59, 130, 246, Math.round(0.30 * 255));
+    const exFill = isColorMap
+      ? colormap === 'gray'
+        ? packRgba(245, 158, 11, Math.round(0.55 * 255))
+        : packRgba(15, 23, 42, Math.round(0.82 * 255))
+      : packRgba(245, 158, 11, Math.round(0.55 * 255));
+    const ndFill = isColorMap
+      ? packRgba(15, 23, 42, Math.round(0.80 * 255))
+      : packRgba(100, 116, 139, Math.round(0.50 * 255));
+
+    let c = regionCacheRef.current?.canvas;
+    if (!c || c.width !== cols || c.height !== rows) {
+      c = document.createElement('canvas');
+      c.width = cols;
+      c.height = rows;
+    }
+    const ctx = c.getContext('2d')!;
+    const imgData = ctx.createImageData(cols, rows);
+    const u32 = new Uint32Array(imgData.data.buffer);
+
+    const hasPath2D = typeof Path2D !== 'undefined';
+    const fgContour = isColorMap && hasPath2D ? new Path2D() : null;
+    const nanHatch = hasPath2D ? new Path2D() : null;
+    const exHatch = isColorMap && colormap !== 'gray' && hasPath2D ? new Path2D() : null;
+    let hasNanSegments = false;
+    let hasExSegments = false;
+    let hasFgSegments = false;
+
+    const shiftMap = maps?.shift ?? null;
+    const step = geom.cellStep;
+    const ox = geom.interiorLeft;
+    const oy = geom.interiorTop;
+
+    for (let j = 0; j < rows; j++) {
+      const mapRow = j * geom.N;
+      const dstRow = j * cols;
+      const y0 = oy + j * step;
+      for (let i = 0; i < cols; i++) {
+        const idx = mapRow + i;
+        const code = regions[idx]!;
+        if (code === RegionCode.Foreground) {
+          u32[dstRow + i] = fgFill;
+          if (fgContour) {
+            const x0 = ox + i * step;
+            if (i === 0 || regions[mapRow + i - 1] !== RegionCode.Foreground) {
+              fgContour.moveTo(x0, y0);
+              fgContour.lineTo(x0, y0 + step);
+              hasFgSegments = true;
+            }
+            if (i === cols - 1 || regions[mapRow + i + 1] !== RegionCode.Foreground) {
+              fgContour.moveTo(x0 + step, y0);
+              fgContour.lineTo(x0 + step, y0 + step);
+              hasFgSegments = true;
+            }
+            if (j === 0 || regions[(j - 1) * geom.N + i] !== RegionCode.Foreground) {
+              fgContour.moveTo(x0, y0);
+              fgContour.lineTo(x0 + step, y0);
+              hasFgSegments = true;
+            }
+            if (j === rows - 1 || regions[(j + 1) * geom.N + i] !== RegionCode.Foreground) {
+              fgContour.moveTo(x0, y0 + step);
+              fgContour.lineTo(x0 + step, y0 + step);
+              hasFgSegments = true;
+            }
+          }
+        } else if (code === RegionCode.Background) {
+          u32[dstRow + i] = bgFill;
+        } else if (code === RegionCode.Excluded) {
+          u32[dstRow + i] = exFill;
+          if (exHatch) {
+            const x0 = ox + i * step;
+            exHatch.moveTo(x0, y0);
+            exHatch.lineTo(x0 + step, y0 + step);
+            hasExSegments = true;
+          }
+        } else {
+          u32[dstRow + i] = ndFill;
+        }
+
+        if (nanHatch && (code === RegionCode.NoData || (shiftMap && !Number.isFinite(shiftMap[idx]!)))) {
+          const x0 = ox + i * step;
+          nanHatch.moveTo(x0, y0 + step);
+          nanHatch.lineTo(x0 + step, y0);
+          hasNanSegments = true;
+        }
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    regionCacheRef.current = {
+      canvas: c,
+      cols,
+      rows,
+      fgContour: hasFgSegments ? fgContour : null,
+      nanHatch: hasNanSegments ? nanHatch : null,
+      exHatch: hasExSegments ? exHatch : null,
+    };
+    scheduleRender();
+  }, [showRegions, geom, regions, maps, colormap, activeParamMap, dismissBf, scheduleRender]);
+
+  // Offscreen mask overlay cache — skipped completely when showMask is false!
+  useEffect(() => {
+    const mw = maskWidth;
+    const mh = maskHeight;
+    const total = mw * mh;
+    if (!showMask || (!foregroundMask && !excludeMask) || mw <= 0 || mh <= 0) {
+      maskCanvasRef.current = null;
+      scheduleRender();
+      return;
+    }
+    if (
+      (foregroundMask && foregroundMask.length !== total) ||
+      (excludeMask && excludeMask.length !== total)
+    ) {
+      maskCanvasRef.current = null;
+      scheduleRender();
+      return;
+    }
+    let c = maskCanvasRef.current;
+    if (!c || c.width !== mw || c.height !== mh) {
+      c = document.createElement('canvas');
+      c.width = mw;
+      c.height = mh;
+    }
+    const ctx = c.getContext('2d')!;
+    const imgData = ctx.createImageData(mw, mh);
+    const u32 = new Uint32Array(imgData.data.buffer);
+    const isColorMap = activeParamMap !== null || dismissBf;
     const overlay = getColormapOverlayStyle(colormap);
     const [fgR, fgG, fgB] = isColorMap ? overlay.fgRgb : [34, 197, 94];
 
-    for (let i = 0; i < total; i++) {
-      const p = i * 4;
-      if (excludeMask && excludeMask[i] === 1) {
-        if (isColorMap && colormap !== 'gray') {
-          d[p] = 15;
-          d[p + 1] = 23;
-          d[p + 2] = 42;
-          d[p + 3] = 175;
-        } else {
-          d[p] = 245;
-          d[p + 1] = 158;
-          d[p + 2] = 11;
-          d[p + 3] = 135;
-        }
-      } else if (foregroundMask && foregroundMask[i] === 1) {
-        d[p] = fgR;
-        d[p + 1] = fgG;
-        d[p + 2] = fgB;
-        d[p + 3] = 115;
+    const fgPacked = packRgba(fgR, fgG, fgB, 115);
+    const exPacked =
+      isColorMap && colormap !== 'gray'
+        ? packRgba(15, 23, 42, 175)
+        : packRgba(245, 158, 11, 135);
+
+    if (excludeMask && foregroundMask) {
+      for (let i = 0; i < total; i++) {
+        if (excludeMask[i] === 1) u32[i] = exPacked;
+        else if (foregroundMask[i] === 1) u32[i] = fgPacked;
+      }
+    } else if (foregroundMask) {
+      for (let i = 0; i < total; i++) {
+        if (foregroundMask[i] === 1) u32[i] = fgPacked;
+      }
+    } else if (excludeMask) {
+      for (let i = 0; i < total; i++) {
+        if (excludeMask[i] === 1) u32[i] = exPacked;
       }
     }
     ctx.putImageData(imgData, 0, 0);
     maskCanvasRef.current = c;
-  }, [foregroundMask, excludeMask, width, height, activeParamMap, colormap]);
+    scheduleRender();
+  }, [
+    showMask,
+    foregroundMask,
+    excludeMask,
+    maskWidth,
+    maskHeight,
+    activeParamMap,
+    dismissBf,
+    colormap,
+    scheduleRender,
+  ]);
 
-  const cropX = cropToScan && geom ? geom.cropRect.x : 0;
-  const cropY = cropToScan && geom ? geom.cropRect.y : 0;
-  const cropW = cropToScan && geom ? geom.cropRect.width : width;
-  const cropH = cropToScan && geom ? geom.cropRect.height : height;
+  const hasSliceContent = dismissBf ? Boolean(geom && activeParamData) : Boolean(bfRgba);
+  const hasContentRef = useRef(hasSliceContent);
+  hasContentRef.current = hasSliceContent;
+
+  const updateStatusBar = useCallback(() => {
+    const el = statusTextRef.current;
+    if (!el) return;
+    const { scale } = viewRef.current;
+    const cursorImg = cursorImgRef.current;
+    let text = `Zoom: ${Math.round(scale * 100)}%`;
+    if (cursorImg && hasContentRef.current) {
+      if (!dismissBf) {
+        text += ` | px: (${Math.floor(cursorImg.x)}, ${Math.floor(cursorImg.y)})`;
+      }
+      if (geom && maps) {
+        const ci = Math.floor((cursorImg.x - geom.interiorLeft) / geom.cellStep);
+        const cj = Math.floor((cursorImg.y - geom.interiorTop) / geom.cellStep);
+        if (ci >= 0 && ci < geom.nx && cj >= 0 && cj < geom.ny) {
+          const idx = cj * geom.N + ci;
+          const sh = maps.shift[idx]!;
+          const fw = maps.fwhm[idx]!;
+          const am = maps.amplitude[idx]!;
+          const regName = regions ? regionCodeToName((regions[idx] ?? 3) as RegionCodeValue) : '';
+          const fmtV = (v: number, d: number) => (Number.isFinite(v) ? v.toFixed(d) : 'NaN');
+          text += ` | Cell (${ci},${cj}) Shift:${fmtV(sh, 3)} FWHM:${fmtV(fw, 3)} Ampl:${fmtV(am, 0)}${regName ? ` [${regName}]` : ''}`;
+        }
+      }
+    }
+    el.textContent = text;
+  }, [dismissBf, geom, maps, regions]);
+
+  const cropX = dismissBf && geom ? geom.measuredLeft : cropToScan && geom ? geom.cropRect.x : 0;
+  const cropY = dismissBf && geom ? geom.measuredTop : cropToScan && geom ? geom.cropRect.y : 0;
+  const cropW =
+    dismissBf && geom ? geom.measuredWidth : cropToScan && geom ? geom.cropRect.width : width;
+  const cropH =
+    dismissBf && geom ? geom.measuredHeight : cropToScan && geom ? geom.cropRect.height : height;
 
   const fitView = useCallback(() => {
     const wrap = wrapRef.current;
-    if (!wrap || width <= 0 || height <= 0 || cropW <= 0 || cropH <= 0) return;
+    if (!wrap || cropW <= 0 || cropH <= 0) return;
+    if (!dismissBf && (width <= 0 || height <= 0)) return;
     const cw = wrap.clientWidth || 640;
     const ch = wrap.clientHeight || 520;
 
     const s = Math.min((cw - 16) / cropW, (ch - 16) / cropH);
-    setScale(s);
-    setOffsetX((cw - cropW * s) / 2 - cropX * s);
-    setOffsetY((ch - cropH * s) / 2 - cropY * s);
-  }, [width, height, cropX, cropY, cropW, cropH]);
+    viewRef.current = {
+      scale: s,
+      offsetX: (cw - cropW * s) / 2 - cropX * s,
+      offsetY: (ch - cropH * s) / 2 - cropY * s,
+    };
+    updateStatusBar();
+    scheduleRender();
+  }, [dismissBf, width, height, cropX, cropY, cropW, cropH, updateStatusBar, scheduleRender]);
 
   // Auto-fit only when image dimensions, crop toggle, or crop rectangle values actually change
   useEffect(() => {
@@ -290,6 +609,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   // Keyboard shortcuts: Space for pan, Enter/Esc for polygon
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isModalOpen) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
@@ -299,33 +619,39 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       } else if (e.key === 'Escape' && draftPolygon.length > 0) {
         setDraftPolygon([]);
       } else if (e.key === 'Enter' && draftPolygon.length >= 3) {
-        onCommitPolygon(draftPolygon, activeDrawValue, activeDrawTarget);
+        onCommitPolygon(draftPolygon, activeDrawRef.current.value, activeDrawRef.current.target);
         setDraftPolygon([]);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpaceHeld(false);
     };
+    const onBlur = () => {
+      setSpaceHeld(false);
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
-  }, [draftPolygon, activeDrawValue, activeDrawTarget, onCommitPolygon]);
+  }, [isModalOpen, draftPolygon, onCommitPolygon]);
 
   const screenToImage = (clientX: number, clientY: number): Point => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const rect = canvas.getBoundingClientRect();
+    const { scale, offsetX, offsetY } = viewRef.current;
     return {
       x: (clientX - rect.left - offsetX) / scale,
       y: (clientY - rect.top - offsetY) / scale,
     };
   };
 
-  // Main canvas render
-  useEffect(() => {
+  // Synchronous canvas render function (blits cached bitmaps + Path2D + live stroke/cursor in < 1 ms)
+  const renderNow = useCallback(() => {
     const canvas = canvasRef.current;
     const wrap = wrapRef.current;
     if (!canvas || !wrap) return;
@@ -333,9 +659,11 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     const dpr = window.devicePixelRatio || 1;
     const cw = wrap.clientWidth || 640;
     const ch = wrap.clientHeight || 520;
-    if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
-      canvas.width = Math.round(cw * dpr);
-      canvas.height = Math.round(ch * dpr);
+    const targetW = Math.round(cw * dpr);
+    const targetH = Math.round(ch * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
 
     const ctx = canvas.getContext('2d')!;
@@ -343,201 +671,181 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     ctx.fillStyle = '#05080f';
     ctx.fillRect(0, 0, cw, ch);
 
-    if (!bfCanvasRef.current) return;
+    const canRender = dismissBf
+      ? Boolean(geom && paramMapCanvasRef.current)
+      : Boolean(bfCanvasRef.current);
+    if (!canRender) return;
+
+    const { scale, offsetX, offsetY } = viewRef.current;
+    const cursorImg = cursorImgRef.current;
+    const draftStroke = draftStrokeRef.current;
+    const { value: activeDrawValue, target: activeDrawTarget, tool: activeDrawTool } =
+      activeDrawRef.current;
 
     ctx.save();
     ctx.translate(offsetX, offsetY);
     ctx.scale(scale, scale);
 
-    if (cropToScan && geom) {
-      ctx.beginPath();
-      ctx.rect(geom.cropRect.x, geom.cropRect.y, geom.cropRect.width, geom.cropRect.height);
-      ctx.clip();
-    }
-
-    ctx.imageSmoothingEnabled = scale < 2;
-    ctx.drawImage(bfCanvasRef.current, 0, 0);
-
-    // If a parameter map is maximized into the main viewer, draw it over the scan grid
-    if (activeParamMap && activeParamData && geom) {
-      let minVal = activeParamRange ? activeParamRange.min : Number.POSITIVE_INFINITY;
-      let maxVal = activeParamRange ? activeParamRange.max : Number.NEGATIVE_INFINITY;
-      if (!activeParamRange) {
-        for (let j = 0; j < geom.ny; j++) {
-          for (let i = 0; i < geom.nx; i++) {
-            const v = activeParamData[j * geom.N + i]!;
-            if (Number.isFinite(v)) {
-              if (v < minVal) minVal = v;
-              if (v > maxVal) maxVal = v;
-            }
-          }
-        }
+    if (!dismissBf) {
+      if (cropToScan && geom) {
+        ctx.beginPath();
+        ctx.rect(geom.cropRect.x, geom.cropRect.y, geom.cropRect.width, geom.cropRect.height);
+        ctx.clip();
       }
-      const hasRange = Number.isFinite(minVal) && Number.isFinite(maxVal);
-      const span = hasRange && maxVal > minVal ? maxVal - minVal : 1;
 
-      for (let j = 0; j < geom.N; j++) {
-        for (let i = 0; i < geom.N; i++) {
-          const idx = j * geom.N + i;
-          const x0 = geom.interiorLeft + i * geom.cellStep;
-          const y0 = geom.interiorTop + j * geom.cellStep;
-          const v = activeParamData[idx]!;
-          const outOfData = i >= geom.nx || j >= geom.ny;
-
-          if (outOfData || !Number.isFinite(v)) {
-            ctx.fillStyle = '#1e293b';
-            ctx.fillRect(x0, y0, geom.cellStep, geom.cellStep);
-          } else {
-            const t = hasRange ? (v - minVal) / span : 0.5;
-            const [r, g, b] = sampleColormap(colormap, t);
-            ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
-            ctx.fillRect(x0, y0, geom.cellStep, geom.cellStep);
-          }
-        }
+      if (bfCanvasRef.current) {
+        ctx.imageSmoothingEnabled = scale < 2;
+        ctx.drawImage(bfCanvasRef.current, 0, 0);
       }
     }
 
+    // Blit cached parameter-map bitmap in a single GPU draw call
+    const paramCache = paramMapCanvasRef.current;
+    if (paramCache && geom) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(
+        paramCache.canvas,
+        geom.interiorLeft,
+        geom.interiorTop,
+        paramCache.cols * geom.cellStep,
+        paramCache.rows * geom.cellStep,
+      );
+    }
+
+    // Blit cached mask overlay bitmap
     if (showMask && maskCanvasRef.current && regionOpacity > 0) {
       ctx.save();
       ctx.globalAlpha = regionOpacity;
+      ctx.imageSmoothingEnabled = scale < 2;
       ctx.drawImage(maskCanvasRef.current, 0, 0);
       ctx.restore();
     }
 
-    // Region grid overlay
+    // Region grid overlay (cached bitmap + viewport-culled batched gridlines + cached Path2D contours)
     const mapOverlay = getColormapOverlayStyle(colormap);
-    if (geom && regions && showRegions) {
-      const isColorMap = activeParamMap !== null;
+    const regionCache = regionCacheRef.current;
+    if (geom && regions && showRegions && regionCache) {
+      const isColorMap = activeParamMap !== null || dismissBf;
       const op = Math.max(0, Math.min(1, regionOpacity));
-      const [fgR, fgG, fgB] = mapOverlay.fgRgb;
+      const screenCellPx = geom.cellStep * scale;
 
-      for (let j = 0; j < geom.N; j++) {
-        for (let i = 0; i < geom.N; i++) {
-          const idx = j * geom.N + i;
-          const code = regions[idx];
-          const x0 = geom.interiorLeft + i * geom.cellStep;
-          const y0 = geom.interiorTop + j * geom.cellStep;
-          const isNan = maps ? !Number.isFinite(maps.shift[idx]!) : false;
+      // 1) Blit region fill tint in 1 drawImage call
+      if (op > 0) {
+        ctx.save();
+        ctx.globalAlpha = op;
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(
+          regionCache.canvas,
+          geom.interiorLeft,
+          geom.interiorTop,
+          regionCache.cols * geom.cellStep,
+          regionCache.rows * geom.cellStep,
+        );
+        ctx.restore();
+      }
 
-          if (isColorMap) {
-            if (code === RegionCode.Foreground) {
-              ctx.fillStyle = `rgba(${fgR}, ${fgG}, ${fgB}, ${(0.28 * op).toFixed(3)})`;
-              ctx.strokeStyle = `rgba(${fgR}, ${fgG}, ${fgB}, ${(0.3 + 0.7 * op).toFixed(3)})`;
-            } else if (code === RegionCode.Background) {
-              ctx.fillStyle = mapOverlay.useGreenBlue
-                ? `rgba(56, 189, 248, ${(0.18 * op).toFixed(3)})`
-                : 'rgba(0, 0, 0, 0)';
-              ctx.strokeStyle = mapOverlay.useGreenBlue
-                ? `rgba(56, 189, 248, ${(0.25 + 0.55 * op).toFixed(3)})`
-                : `rgba(255, 255, 255, ${(0.45 * op).toFixed(3)})`;
-            } else if (code === RegionCode.Excluded) {
-              ctx.fillStyle =
-                colormap === 'gray'
-                  ? `rgba(245, 158, 11, ${(0.55 * op).toFixed(3)})`
-                  : `rgba(15, 23, 42, ${(0.82 * op).toFixed(3)})`;
-              ctx.strokeStyle =
-                colormap === 'gray'
-                  ? `rgba(251, 191, 36, ${(0.2 + 0.7 * op).toFixed(3)})`
-                  : `rgba(248, 250, 252, ${(0.25 + 0.65 * op).toFixed(3)})`;
-            } else {
-              ctx.fillStyle = `rgba(15, 23, 42, ${(0.8 * op).toFixed(3)})`;
-              ctx.strokeStyle = `rgba(148, 163, 184, ${(0.55 * op).toFixed(3)})`;
-            }
-          } else {
-            if (code === RegionCode.Foreground) {
-              ctx.fillStyle = `rgba(34, 197, 94, ${(0.42 * op).toFixed(3)})`;
-              ctx.strokeStyle = `rgba(74, 222, 128, ${(0.2 + 0.7 * op).toFixed(3)})`;
-            } else if (code === RegionCode.Background) {
-              ctx.fillStyle = `rgba(59, 130, 246, ${(0.30 * op).toFixed(3)})`;
-              ctx.strokeStyle = `rgba(96, 165, 250, ${(0.15 + 0.55 * op).toFixed(3)})`;
-            } else if (code === RegionCode.Excluded) {
-              ctx.fillStyle = `rgba(245, 158, 11, ${(0.55 * op).toFixed(3)})`;
-              ctx.strokeStyle = `rgba(251, 191, 36, ${(0.2 + 0.7 * op).toFixed(3)})`;
-            } else {
-              ctx.fillStyle = `rgba(100, 116, 139, ${(0.50 * op).toFixed(3)})`;
-              ctx.strokeStyle = `rgba(148, 163, 184, ${(0.55 * op).toFixed(3)})`;
-            }
+      // 2) Batched viewport-culled gridlines only when cells are >= 6 screen px wide
+      if (screenCellPx >= 6 && op > 0) {
+        const viewLeft = -offsetX / scale;
+        const viewTop = -offsetY / scale;
+        const viewRight = (cw - offsetX) / scale;
+        const viewBottom = (ch - offsetY) / scale;
+        const i0 = Math.max(0, Math.floor((viewLeft - geom.interiorLeft) / geom.cellStep));
+        const i1 = Math.min(
+          regionCache.cols,
+          Math.ceil((viewRight - geom.interiorLeft) / geom.cellStep),
+        );
+        const j0 = Math.max(0, Math.floor((viewTop - geom.interiorTop) / geom.cellStep));
+        const j1 = Math.min(
+          regionCache.rows,
+          Math.ceil((viewBottom - geom.interiorTop) / geom.cellStep),
+        );
+
+        if (i0 <= i1 && j0 <= j1) {
+          const xStart = geom.interiorLeft + i0 * geom.cellStep;
+          const xEnd = geom.interiorLeft + i1 * geom.cellStep;
+          const yStart = geom.interiorTop + j0 * geom.cellStep;
+          const yEnd = geom.interiorTop + j1 * geom.cellStep;
+          ctx.beginPath();
+          for (let i = i0; i <= i1; i++) {
+            const x = geom.interiorLeft + i * geom.cellStep;
+            ctx.moveTo(x, yStart);
+            ctx.lineTo(x, yEnd);
           }
-
-          ctx.fillRect(x0, y0, geom.cellStep, geom.cellStep);
-          ctx.lineWidth = Math.max(0.5 / scale, 0.4);
-          ctx.strokeRect(x0, y0, geom.cellStep, geom.cellStep);
-
-          // High-contrast diagonal hatch on Excluded cells over colormaps
-          if (isColorMap && colormap !== 'gray' && code === RegionCode.Excluded) {
-            ctx.strokeStyle = 'rgba(248, 250, 252, 0.85)';
-            ctx.lineWidth = Math.max(1 / scale, 0.6);
-            ctx.beginPath();
-            ctx.moveTo(x0, y0);
-            ctx.lineTo(x0 + geom.cellStep, y0 + geom.cellStep);
-            ctx.stroke();
+          for (let j = j0; j <= j1; j++) {
+            const y = geom.interiorTop + j * geom.cellStep;
+            ctx.moveTo(xStart, y);
+            ctx.lineTo(xEnd, y);
           }
-
-          // Hatch NaN / NoData cells
-          if (code === RegionCode.NoData || isNan) {
-            ctx.strokeStyle = 'rgba(226, 232, 240, 0.65)';
-            ctx.lineWidth = Math.max(0.75 / scale, 0.5);
-            ctx.beginPath();
-            ctx.moveTo(x0, y0 + geom.cellStep);
-            ctx.lineTo(x0 + geom.cellStep, y0);
-            ctx.stroke();
-          }
-
-          if (showCentres && code !== RegionCode.NoData) {
-            ctx.fillStyle = '#f8fafc';
-            ctx.beginPath();
-            ctx.arc(
-              x0 + geom.cellStep / 2,
-              y0 + geom.cellStep / 2,
-              Math.max(1.4 / scale, 0.8),
-              0,
-              Math.PI * 2,
-            );
-            ctx.fill();
-          }
+          ctx.strokeStyle = isColorMap
+            ? mapOverlay.useGreenBlue
+              ? `rgba(56, 189, 248, ${(0.22 + 0.35 * op).toFixed(3)})`
+              : `rgba(255, 255, 255, ${(0.28 * op).toFixed(3)})`
+            : `rgba(148, 163, 184, ${(0.18 + 0.35 * op).toFixed(3)})`;
+          ctx.lineWidth = Math.max(0.5 / scale, 0.35);
+          ctx.stroke();
         }
       }
 
-      // Draw crisp haloed Foreground outer contour over colormaps so boundary pops everywhere
-      if (isColorMap) {
-        const traceFgEdges = () => {
-          ctx.beginPath();
-          for (let j = 0; j < geom.N; j++) {
-            for (let i = 0; i < geom.N; i++) {
-              if (regions[j * geom.N + i] !== RegionCode.Foreground) continue;
-              const x0 = geom.interiorLeft + i * geom.cellStep;
-              const y0 = geom.interiorTop + j * geom.cellStep;
-              if (i === 0 || regions[j * geom.N + (i - 1)] !== RegionCode.Foreground) {
-                ctx.moveTo(x0, y0);
-                ctx.lineTo(x0, y0 + geom.cellStep);
-              }
-              if (i === geom.N - 1 || regions[j * geom.N + (i + 1)] !== RegionCode.Foreground) {
-                ctx.moveTo(x0 + geom.cellStep, y0);
-                ctx.lineTo(x0 + geom.cellStep, y0 + geom.cellStep);
-              }
-              if (j === 0 || regions[(j - 1) * geom.N + i] !== RegionCode.Foreground) {
-                ctx.moveTo(x0, y0);
-                ctx.lineTo(x0 + geom.cellStep, y0);
-              }
-              if (j === geom.N - 1 || regions[(j + 1) * geom.N + i] !== RegionCode.Foreground) {
-                ctx.moveTo(x0, y0 + geom.cellStep);
-                ctx.lineTo(x0 + geom.cellStep, y0 + geom.cellStep);
-              }
-            }
+      // 3) Cached excluded & NaN hatches (only when cells are large enough to resolve diagonals)
+      if (screenCellPx >= 4) {
+        if (regionCache.exHatch) {
+          ctx.strokeStyle = 'rgba(248, 250, 252, 0.85)';
+          ctx.lineWidth = Math.max(1 / scale, 0.5);
+          ctx.stroke(regionCache.exHatch);
+        }
+        if (regionCache.nanHatch) {
+          ctx.strokeStyle = 'rgba(226, 232, 240, 0.65)';
+          ctx.lineWidth = Math.max(0.75 / scale, 0.45);
+          ctx.stroke(regionCache.nanHatch);
+        }
+      }
+
+      // 4) Viewport-culled cell centres (only when cells >= 5 screen px)
+      if (showCentres && screenCellPx >= 5) {
+        const viewLeft = -offsetX / scale;
+        const viewTop = -offsetY / scale;
+        const viewRight = (cw - offsetX) / scale;
+        const viewBottom = (ch - offsetY) / scale;
+        const i0 = Math.max(0, Math.floor((viewLeft - geom.interiorLeft) / geom.cellStep));
+        const i1 = Math.min(
+          regionCache.cols - 1,
+          Math.ceil((viewRight - geom.interiorLeft) / geom.cellStep),
+        );
+        const j0 = Math.max(0, Math.floor((viewTop - geom.interiorTop) / geom.cellStep));
+        const j1 = Math.min(
+          regionCache.rows - 1,
+          Math.ceil((viewBottom - geom.interiorTop) / geom.cellStep),
+        );
+        const rad = Math.max(1.4 / scale, 0.6);
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        for (let j = j0; j <= j1; j++) {
+          const rowOff = j * geom.N;
+          const cy = geom.interiorTop + (j + 0.5) * geom.cellStep;
+          for (let i = i0; i <= i1; i++) {
+            if (regions[rowOff + i] === RegionCode.NoData) continue;
+            const cx = geom.interiorLeft + (i + 0.5) * geom.cellStep;
+            ctx.moveTo(cx + rad, cy);
+            ctx.arc(cx, cy, rad, 0, Math.PI * 2);
           }
-          ctx.stroke();
-        };
+        }
+        ctx.fill();
+      }
+
+      // 5) Crisp haloed Foreground outer contour (2 cached Path2D strokes)
+      if (regionCache.fgContour) {
         ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
-        ctx.lineWidth = Math.max(3.8 / scale, 2.4);
-        traceFgEdges();
+        ctx.lineWidth = Math.max(3.8 / scale, 2.0);
+        ctx.stroke(regionCache.fgContour);
         ctx.strokeStyle = mapOverlay.fgHex;
-        ctx.lineWidth = Math.max(2.0 / scale, 1.2);
-        traceFgEdges();
+        ctx.lineWidth = Math.max(2.0 / scale, 1.0);
+        ctx.stroke(regionCache.fgContour);
       }
     }
 
-    // Yellow frame outline (when not cropping inside it)
-    if (frame && !cropToScan) {
+    // Yellow frame outline (when not cropping inside it and BF image is shown)
+    if (frame && !cropToScan && !dismissBf) {
       ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)';
       ctx.lineWidth = Math.max(1.5 / scale, 1);
       ctx.strokeRect(
@@ -550,7 +858,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
 
     // Live stroke / lasso draft preview
     if (draftStroke && draftStroke.length > 0) {
-      const isColorMap = activeParamMap !== null;
+      const isColorMap = activeParamMap !== null || dismissBf;
       const [fgR, fgG, fgB] = mapOverlay.fgRgb;
       const strokeColor =
         activeDrawValue === 0
@@ -568,13 +876,13 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       ctx.strokeStyle = strokeColor;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      ctx.lineWidth = tool === 'lasso' ? Math.max(2 / scale, 1) : brushRadius * 2;
+      ctx.lineWidth = activeDrawTool === 'lasso' ? Math.max(2 / scale, 1) : brushRadius * 2;
       ctx.beginPath();
       ctx.moveTo(draftStroke[0]!.x, draftStroke[0]!.y);
       for (let i = 1; i < draftStroke.length; i++) {
         ctx.lineTo(draftStroke[i]!.x, draftStroke[i]!.y);
       }
-      if (tool === 'lasso') {
+      if (activeDrawTool === 'lasso') {
         ctx.closePath();
         ctx.fillStyle =
           activeDrawValue === 0
@@ -593,7 +901,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
 
     // Live polygon draft preview
     if (draftPolygon.length > 0) {
-      const isColorMap = activeParamMap !== null;
+      const isColorMap = activeParamMap !== null || dismissBf;
       const polyColor =
         activeDrawValue === 0
           ? isColorMap
@@ -625,8 +933,8 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     }
 
     // Brush cursor circle (haloed on colormaps for high visibility)
-    if (cursorImg && (tool === 'brush' || tool === 'eraser') && !spaceHeld && !panStart) {
-      const isColorMap = activeParamMap !== null;
+    if (cursorImg && (tool === 'brush' || tool === 'eraser') && !spaceHeld && !panStartRef.current) {
+      const isColorMap = activeParamMap !== null || dismissBf;
       if (isColorMap) {
         ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
         ctx.lineWidth = Math.max(2.6 / scale, 1.8);
@@ -654,48 +962,39 @@ export const BFViewer: React.FC<BFViewerProps> = ({
 
     ctx.restore();
   }, [
-    bfRgba,
-    width,
-    height,
-    scale,
-    offsetX,
-    offsetY,
     frame,
     geom,
     regions,
-    maps,
-    foregroundMask,
-    excludeMask,
     cropToScan,
+    dismissBf,
     showMask,
     showRegions,
     showCentres,
-    draftStroke,
     draftPolygon,
-    activeDrawValue,
-    activeDrawTarget,
-    cursorImg,
     tool,
     maskTarget,
     eraseMode,
     brushRadius,
     spaceHeld,
-    panStart,
-    viewerHeight,
-    viewportTick,
     activeParamMap,
-    activeParamData,
-    activeParamRange,
     colormap,
     regionOpacity,
   ]);
+
+  renderNowRef.current = renderNow;
+
+  // Trigger a redraw when any non-pointer React prop/state changes
+  useEffect(() => {
+    updateStatusBar();
+    scheduleRender();
+  }, [renderNow, viewerHeight, updateStatusBar, scheduleRender]);
 
   // Native non-passive wheel listener so e.preventDefault() stops page scrolling while zooming
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const onWheel = (e: WheelEvent) => {
-      if (!bfCanvasRef.current) return;
+      if (!hasContentRef.current) return;
       e.preventDefault();
       const rect = canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left;
@@ -704,37 +1003,43 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
       const nextScale = Math.max(0.1, Math.min(40, curScale * factor));
       const ratio = nextScale / curScale;
-      setOffsetX(sx - (sx - curOx) * ratio);
-      setOffsetY(sy - (sy - curOy) * ratio);
-      setScale(nextScale);
+      viewRef.current = {
+        scale: nextScale,
+        offsetX: sx - (sx - curOx) * ratio,
+        offsetY: sy - (sy - curOy) * ratio,
+      };
+      updateStatusBar();
+      scheduleRender();
     };
     canvas.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       canvas.removeEventListener('wheel', onWheel);
     };
-  }, []);
+  }, [updateStatusBar, scheduleRender]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!bfCanvasRef.current) return;
+    if (!hasContentRef.current) return;
     const isPan = e.button === 1 || spaceHeld || tool === 'pan';
     if (isPan) {
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
-      setPanStart({ sx: e.clientX, sy: e.clientY, ox: offsetX, oy: offsetY });
+      const { offsetX, offsetY } = viewRef.current;
+      panStartRef.current = { sx: e.clientX, sy: e.clientY, ox: offsetX, oy: offsetY };
+      setIsPanning(true);
       return;
     }
 
-    if (e.button !== 0) return;
+    if (isBusy || e.button !== 0) return;
 
     const pt = screenToImage(e.clientX, e.clientY);
     const value: 0 | 1 = tool === 'eraser' || eraseMode || e.altKey ? 0 : 1;
     const target: MaskTarget = maskTarget;
-    setActiveDrawValue(value);
-    setActiveDrawTarget(target);
+    activeDrawRef.current = { value, target, tool };
 
     if (tool === 'brush' || tool === 'eraser' || tool === 'lasso') {
       e.currentTarget.setPointerCapture(e.pointerId);
-      setDraftStroke([pt]);
+      draftStrokeRef.current = [pt];
+      scheduleRender();
     } else if (tool === 'polygon') {
       setDraftPolygon((prev) => [...prev, pt]);
     }
@@ -742,46 +1047,77 @@ export const BFViewer: React.FC<BFViewerProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const pt = screenToImage(e.clientX, e.clientY);
-    setCursorImg(pt);
+    cursorImgRef.current = pt;
 
+    const panStart = panStartRef.current;
     if (panStart) {
-      setOffsetX(panStart.ox + (e.clientX - panStart.sx));
-      setOffsetY(panStart.oy + (e.clientY - panStart.sy));
+      viewRef.current = {
+        scale: viewRef.current.scale,
+        offsetX: panStart.ox + (e.clientX - panStart.sx),
+        offsetY: panStart.oy + (e.clientY - panStart.sy),
+      };
+      scheduleRender();
       return;
     }
 
-    if (draftStroke) {
-      setDraftStroke((prev) => (prev ? [...prev, pt] : [pt]));
+    const stroke = draftStrokeRef.current;
+    if (stroke) {
+      const last = stroke[stroke.length - 1];
+      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.35) {
+        stroke.push(pt);
+      }
+      scheduleRender();
+      return;
+    }
+
+    updateStatusBar();
+    if (tool === 'brush' || tool === 'eraser' || draftPolygon.length > 0) {
+      scheduleRender();
     }
   };
 
   const handlePointerUp = () => {
-    if (panStart) {
-      setPanStart(null);
+    if (panStartRef.current) {
+      panStartRef.current = null;
+      setIsPanning(false);
+      updateStatusBar();
+      scheduleRender();
       return;
     }
 
-    if (draftStroke) {
-      if (tool === 'lasso') {
-        if (draftStroke.length >= 3) {
-          onCommitLasso(draftStroke, activeDrawValue, activeDrawTarget);
+    const stroke = draftStrokeRef.current;
+    if (stroke) {
+      draftStrokeRef.current = null;
+      const { value, target, tool: drawTool } = activeDrawRef.current;
+      if (drawTool === 'lasso') {
+        if (stroke.length >= 3) {
+          onCommitLasso(stroke, value, target);
         }
       } else {
-        onCommitStroke(draftStroke, brushRadius, activeDrawValue, activeDrawTarget);
+        onCommitStroke(stroke, brushRadius, value, target);
       }
-      setDraftStroke(null);
+      scheduleRender();
     }
+  };
+
+  const handlePointerCancel = () => {
+    if (panStartRef.current) {
+      panStartRef.current = null;
+      setIsPanning(false);
+    }
+    draftStrokeRef.current = null;
+    scheduleRender();
   };
 
   const handleDoubleClick = () => {
     if (tool === 'polygon' && draftPolygon.length >= 3) {
-      onCommitPolygon(draftPolygon, activeDrawValue, activeDrawTarget);
+      onCommitPolygon(draftPolygon, activeDrawRef.current.value, activeDrawRef.current.target);
       setDraftPolygon([]);
     }
   };
 
   const cursorStyle =
-    panStart || spaceHeld || tool === 'pan'
+    isPanning || spaceHeld || tool === 'pan'
       ? 'grab'
       : tool === 'polygon' || tool === 'lasso'
         ? 'crosshair'
@@ -818,30 +1154,34 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     }
   };
 
-  // Live hovered Brillouin cell readout
-  let hoverReadout = '';
-  if (cursorImg && bfRgba && geom && maps) {
-    const ci = Math.floor((cursorImg.x - geom.interiorLeft) / geom.cellStep);
-    const cj = Math.floor((cursorImg.y - geom.interiorTop) / geom.cellStep);
-    if (ci >= 0 && ci < geom.nx && cj >= 0 && cj < geom.ny) {
-      const idx = cj * geom.N + ci;
-      const sh = maps.shift[idx]!;
-      const fw = maps.fwhm[idx]!;
-      const am = maps.amplitude[idx]!;
-      const regName = regions ? regionCodeToName((regions[idx] ?? 3) as RegionCodeValue) : '';
-      const fmtV = (v: number, d: number) => (Number.isFinite(v) ? v.toFixed(d) : 'NaN');
-      hoverReadout = ` | Cell (${ci},${cj}) Shift:${fmtV(sh, 3)} FWHM:${fmtV(fw, 3)} Ampl:${fmtV(am, 0)}${regName ? ` [${regName}]` : ''}`;
-    }
-  }
-
   return (
     <div className="panel">
       <div className="viewer-toolbar">
-        <button type="button" className="small" onClick={fitView} disabled={!bfRgba}>
+        <button type="button" className="small" onClick={fitView} disabled={!hasSliceContent}>
           <IconFit size={13} /> Fit
         </button>
-        <label className="check-row">
-          <input type="checkbox" checked={cropToScan} onChange={onToggleCropToScan} />
+        <label
+          className="check-row"
+          title="Map-only mode: dismiss the brightfield image and display/segment Brillouin maps at full uncropped resolution"
+        >
+          <input type="checkbox" checked={dismissBf} onChange={onToggleDismissBf} />
+          Dismiss BF image
+        </label>
+        <label
+          className="check-row"
+          style={{ opacity: dismissBf ? 0.5 : 1 }}
+          title={
+            dismissBf
+              ? 'Not needed in map-only mode — full map is always shown uncropped'
+              : 'Crop brightfield view to the scan region'
+          }
+        >
+          <input
+            type="checkbox"
+            checked={cropToScan}
+            disabled={dismissBf}
+            onChange={onToggleCropToScan}
+          />
           Crop to scan area
         </label>
         <label className="check-row">
@@ -870,10 +1210,10 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         >
           <canvas
             ref={canvasRef}
-            style={{ cursor: bfRgba ? cursorStyle : 'default' }}
+            style={{ cursor: hasSliceContent ? cursorStyle : 'default' }}
             onContextMenu={(e) => {
               e.preventDefault();
-              if (!bfRgba) return;
+              if (!hasSliceContent) return;
               const pt = screenToImage(e.clientX, e.clientY);
               let cell: { i: number; j: number } | null = null;
               if (geom) {
@@ -894,30 +1234,61 @@ export const BFViewer: React.FC<BFViewerProps> = ({
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
-            onPointerLeave={() => setCursorImg(null)}
+            onPointerCancel={handlePointerCancel}
+            onPointerLeave={() => {
+              cursorImgRef.current = null;
+              updateStatusBar();
+              scheduleRender();
+            }}
             onDoubleClick={handleDoubleClick}
           />
-          {bfRgba && activeParamMap && (
+          {hasSliceContent && activeParamMap && (
             <div className="viewer-map-banner">
-              <span>
-                {activeParamMap === 'shift'
-                  ? 'Shift (GHz)'
-                  : activeParamMap === 'fwhm'
-                    ? 'FWHM (GHz)'
-                    : 'Amplitude (a.u.)'}
-              </span>
-              <button
-                type="button"
-                className="viewer-map-close"
-                aria-label="Close parameter map view"
-                title="Return to Brightfield image"
-                onClick={onCloseParamMap}
-              >
-                ×
-              </button>
+              {dismissBf ? (
+                <>
+                  <span className="muted" style={{ fontSize: 10, textTransform: 'uppercase' }}>
+                    Map-only
+                  </span>
+                  {(
+                    [
+                      ['shift', 'Shift'],
+                      ['fwhm', 'FWHM'],
+                      ['amplitude', 'Amplitude'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`viewer-map-pill${activeParamMap === key ? ' active' : ''}`}
+                      onClick={() => onSelectParamMap(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </>
+              ) : (
+                <>
+                  <span>
+                    {activeParamMap === 'shift'
+                      ? 'Shift (GHz)'
+                      : activeParamMap === 'fwhm'
+                        ? 'FWHM (GHz)'
+                        : 'Amplitude (a.u.)'}
+                  </span>
+                  <button
+                    type="button"
+                    className="viewer-map-close"
+                    aria-label="Close parameter map view"
+                    title="Return to Brightfield image"
+                    onClick={onCloseParamMap}
+                  >
+                    ×
+                  </button>
+                </>
+              )}
             </div>
           )}
-          {!bfRgba && !isDragOver && (
+          {!hasSliceContent && !isDragOver && (
             <div className="viewer-empty">
               <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>
                 No acquisition loaded
@@ -960,13 +1331,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       </div>
 
       <div className="viewer-status-bar">
-        <span>
-          Zoom: {Math.round(scale * 100)}%
-          {cursorImg && bfRgba
-            ? ` | px: (${Math.floor(cursorImg.x)}, ${Math.floor(cursorImg.y)})`
-            : ''}
-          {hoverReadout}
-        </span>
+        <span ref={statusTextRef}>Zoom: 100%</span>
         <span>
           {draftPolygon.length > 0
             ? `Polygon: ${draftPolygon.length} pts (Double-click / Enter to close, Esc to cancel)`

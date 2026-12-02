@@ -802,8 +802,17 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     return () => ro.disconnect();
   }, []);
 
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+    };
+  }, []);
+
   const handleModalResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    resizeCleanupRef.current?.();
     const shell = shellRef.current;
     if (!shell) return;
     const rect = shell.getBoundingClientRect();
@@ -825,14 +834,25 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     };
 
     const onMove = (ev: PointerEvent) => setModalSize(calcSize(ev));
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      resizeCleanupRef.current = null;
+    };
     const onUp = (ev: PointerEvent) => {
       setModalSize(calcSize(ev));
       setIsResizingModal(false);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      cleanup();
+    };
+    const onCancel = () => {
+      setIsResizingModal(false);
+      cleanup();
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    resizeCleanupRef.current = cleanup;
   };
 
   const handleExportPng = () => {

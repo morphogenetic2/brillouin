@@ -59,8 +59,12 @@ export function computeHistogramAndOtsu(
   let wBg = 0;
   let maxBetween = -1;
   let bestThreshold = 0;
+  let firstNonEmptyBin = 0;
 
   for (let t = 0; t < 256; t++) {
+    if (bins[t]! > 0 && wBg === 0) {
+      firstNonEmptyBin = t;
+    }
     wBg += bins[t]!;
     if (wBg === 0) continue;
     const wFg = total - wBg;
@@ -78,7 +82,13 @@ export function computeHistogramAndOtsu(
     }
   }
 
-  return { bins, total, otsuThreshold: bestThreshold, minVal: 0, maxVal: 255 };
+  return {
+    bins,
+    total,
+    otsuThreshold: maxBetween < 0 ? firstNonEmptyBin : bestThreshold,
+    minVal: 0,
+    maxVal: 255,
+  };
 }
 
 /**
@@ -232,6 +242,34 @@ export function getLastThresholdForSource(
     }
     if (op.type === 'mapThreshold') {
       return source === op.param ? op.threshold : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Updates the polarity of the most recent threshold op matching `source` in-place
+ * (preserving any subsequent manual strokes/polygons/lassos). Returns null if no
+ * matching threshold op is active for `source`.
+ */
+export function updateLastThresholdPolarity(
+  ops: readonly MaskOp[],
+  source: ThresholdSource,
+  object: ObjectPolarity,
+): MaskOp[] | null {
+  for (let i = ops.length - 1; i >= 0; i--) {
+    const op = ops[i]!;
+    if (op.type === 'threshold') {
+      if (source !== 'brightfield') return null;
+      const next = ops.slice();
+      next[i] = { ...op, object };
+      return next;
+    }
+    if (op.type === 'mapThreshold') {
+      if (source !== op.param) return null;
+      const next = ops.slice();
+      next[i] = { ...op, object };
+      return next;
     }
   }
   return null;
@@ -486,11 +524,11 @@ export function replayMaskOps(
         const t = op.threshold;
         if (op.object === 'dark') {
           for (let i = 0; i < total; i++) {
-            fgMask[i] = gray[i]! <= t ? 1 : 0;
+            fgMask[i] = (!hasManualExclude || exMask[i] === 0) && gray[i]! <= t ? 1 : 0;
           }
         } else {
           for (let i = 0; i < total; i++) {
-            fgMask[i] = gray[i]! >= t ? 1 : 0;
+            fgMask[i] = (!hasManualExclude || exMask[i] === 0) && gray[i]! >= t ? 1 : 0;
           }
         }
         break;
@@ -520,7 +558,9 @@ export function replayMaskOps(
               for (let y = iy0; y <= iy1; y++) {
                 const rowOff = y * width;
                 for (let x = ix0; x <= ix1; x++) {
-                  fgMask[rowOff + x] = 1;
+                  if (!hasManualExclude || exMask[rowOff + x] === 0) {
+                    fgMask[rowOff + x] = 1;
+                  }
                 }
               }
             }
@@ -567,12 +607,21 @@ export function replayMaskOps(
       }
       case 'invert': {
         for (let i = 0; i < total; i++) {
-          fgMask[i] = fgMask[i] === 1 ? 0 : 1;
+          if (hasManualExclude && exMask[i] === 1) {
+            fgMask[i] = 0;
+          } else {
+            fgMask[i] = fgMask[i] === 1 ? 0 : 1;
+          }
         }
         break;
       }
       case 'fillHoles': {
         applyFillHoles(fgMask, width, height);
+        if (hasManualExclude) {
+          for (let i = 0; i < total; i++) {
+            if (exMask[i] === 1) fgMask[i] = 0;
+          }
+        }
         break;
       }
       case 'removeSmall': {

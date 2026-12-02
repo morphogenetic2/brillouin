@@ -274,50 +274,54 @@ function applyErosionAndOuterRing(
   const bandFg = Math.max(0, Math.floor(settings.bandFgCells));
   const bandBg = Math.max(0, Math.floor(settings.bandBgCells));
 
-  // Independent, non-cascading Chebyshev erosion bands read from `initial`, write to `out`
+  // Independent, non-cascading Chebyshev erosion bands read from `initial`, write to `out`.
+  // Uses an O(nx * ny) summed-area table over Foreground cells so performance is independent of band size.
   if (bandFg > 0 || bandBg > 0) {
+    const stride = nx + 1;
+    const fgIntegral = new Int32Array(stride * (ny + 1));
     for (let j = 0; j < ny; j++) {
+      let rowSum = 0;
+      const srcRow = j * N;
+      const prevRow = j * stride;
+      const currRow = (j + 1) * stride;
       for (let i = 0; i < nx; i++) {
-        const idx = j * N + i;
+        if (initial[srcRow + i] === RegionCode.Foreground) rowSum++;
+        fgIntegral[currRow + i + 1] = fgIntegral[prevRow + i + 1]! + rowSum;
+      }
+    }
+
+    const queryFgCount = (x0: number, y0: number, x1: number, y1: number): number =>
+      fgIntegral[(y1 + 1) * stride + (x1 + 1)]! -
+      fgIntegral[y0 * stride + (x1 + 1)]! -
+      fgIntegral[(y1 + 1) * stride + x0]! +
+      fgIntegral[y0 * stride + x0]!;
+
+    const fullFgBoxArea = (2 * bandFg + 1) * (2 * bandFg + 1);
+
+    for (let j = 0; j < ny; j++) {
+      const rowOff = j * N;
+      for (let i = 0; i < nx; i++) {
+        const idx = rowOff + i;
         const code = initial[idx]!;
 
         if (code === RegionCode.Foreground && bandFg > 0) {
-          let nearNonFg = false;
-          const y0 = j - bandFg;
-          const y1 = j + bandFg;
-          const x0 = i - bandFg;
-          const x1 = i + bandFg;
-          for (let yy = y0; yy <= y1 && !nearNonFg; yy++) {
-            for (let xx = x0; xx <= x1; xx++) {
-              if (xx === i && yy === j) continue;
-              if (xx < 0 || xx >= nx || yy < 0 || yy >= ny) {
-                // Outside data region is NoData (non-foreground)
-                nearNonFg = true;
-                break;
-              }
-              if (initial[yy * N + xx] !== RegionCode.Foreground) {
-                nearNonFg = true;
-                break;
-              }
+          if (i - bandFg < 0 || i + bandFg >= nx || j - bandFg < 0 || j + bandFg >= ny) {
+            // Outside data region is NoData (non-foreground)
+            out[idx] = RegionCode.Excluded;
+          } else {
+            const count = queryFgCount(i - bandFg, j - bandFg, i + bandFg, j + bandFg);
+            if (count < fullFgBoxArea) {
+              out[idx] = RegionCode.Excluded;
             }
           }
-          if (nearNonFg) out[idx] = RegionCode.Excluded;
         } else if (code === RegionCode.Background && bandBg > 0) {
-          let nearFg = false;
-          const y0 = Math.max(0, j - bandBg);
-          const y1 = Math.min(ny - 1, j + bandBg);
           const x0 = Math.max(0, i - bandBg);
+          const y0 = Math.max(0, j - bandBg);
           const x1 = Math.min(nx - 1, i + bandBg);
-          for (let yy = y0; yy <= y1 && !nearFg; yy++) {
-            for (let xx = x0; xx <= x1; xx++) {
-              if (xx === i && yy === j) continue;
-              if (initial[yy * N + xx] === RegionCode.Foreground) {
-                nearFg = true;
-                break;
-              }
-            }
+          const y1 = Math.min(ny - 1, j + bandBg);
+          if (queryFgCount(x0, y0, x1, y1) > 0) {
+            out[idx] = RegionCode.Excluded;
           }
-          if (nearFg) out[idx] = RegionCode.Excluded;
         }
       }
     }

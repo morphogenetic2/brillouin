@@ -11,6 +11,7 @@ interface HistogramControlProps {
   disabled: boolean;
   onPreviewThreshold: (t: number) => void;
   onCommitThreshold: (t: number) => void;
+  onCancelThresholdDrag?: () => void;
 }
 
 function formatThresholdValue(val: number, source: ThresholdSource): string {
@@ -29,6 +30,7 @@ export const HistogramControl: React.FC<HistogramControlProps> = ({
   disabled,
   onPreviewThreshold,
   onCommitThreshold,
+  onCancelThresholdDrag,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -74,6 +76,12 @@ export const HistogramControl: React.FC<HistogramControlProps> = ({
     onCommitThreshold(clientXToThresh(e.clientX));
   };
 
+  const handlePointerCancel = () => {
+    if (!dragging) return;
+    setDragging(false);
+    onCancelThresholdDrag?.();
+  };
+
   let maxBin = 1;
   if (bins) {
     for (let i = 0; i < 256; i++) {
@@ -102,6 +110,7 @@ export const HistogramControl: React.FC<HistogramControlProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
       >
         {/* Shaded selected region */}
         {currentThreshold !== null && (
