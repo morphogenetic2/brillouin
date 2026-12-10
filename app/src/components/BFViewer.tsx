@@ -597,6 +597,14 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     el.textContent = text;
   }, [dismissBf, geom, maps, regions]);
 
+  const updateStatusBarRef = useRef(updateStatusBar);
+  updateStatusBarRef.current = updateStatusBar;
+
+  // Keep status bar readout fresh when regions/maps update without touching zoom/pan
+  useEffect(() => {
+    updateStatusBar();
+  }, [updateStatusBar]);
+
   const cropX = dismissBf && geom ? geom.measuredLeft : cropToScan && geom ? geom.cropRect.x : 0;
   const cropY = dismissBf && geom ? geom.measuredTop : cropToScan && geom ? geom.cropRect.y : 0;
   const cropW =
@@ -617,11 +625,11 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       offsetX: (cw - cropW * s) / 2 - cropX * s,
       offsetY: (ch - cropH * s) / 2 - cropY * s,
     };
-    updateStatusBar();
+    updateStatusBarRef.current();
     scheduleRender();
-  }, [dismissBf, width, height, cropX, cropY, cropW, cropH, updateStatusBar, scheduleRender]);
+  }, [dismissBf, width, height, cropX, cropY, cropW, cropH, scheduleRender]);
 
-  // Auto-fit only when image dimensions, crop toggle, or crop rectangle values actually change
+  // Auto-fit only when image dimensions, map-only toggle, or crop rectangle values actually change
   useEffect(() => {
     fitView();
   }, [fitView]);

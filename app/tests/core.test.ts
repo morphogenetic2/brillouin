@@ -52,7 +52,12 @@ import {
   studentTTwoTailedPValue,
 } from '../src/core/statistics';
 import { DEFAULT_SLICE_SETTINGS, RegionCode, type MaskOp } from '../src/core/types';
-import { buildOpsFromMapCutoff, buildVoxelVolume } from '../src/core/voxel3d';
+import {
+  buildOpsFromMapCutoff,
+  buildVoxelVolume,
+  createVoxelSortScratch,
+  sortVoxelsBackToFront,
+} from '../src/core/voxel3d';
 import { computeSteppedNumber, computeSteppedSelectIndex } from '../src/utils/wheelControls';
 
 describe('parsers', () => {
@@ -954,5 +959,59 @@ describe('hover wheel controls', () => {
     expect(computeSteppedSelectIndex(opts, 2, -1)).toBe(0);
     expect(computeSteppedSelectIndex(opts, 0, -1)).toBe(0);
     expect(computeSteppedSelectIndex(opts, 3, 1)).toBe(3);
+  });
+});
+
+describe('3D voxel O(N) depth sorting', () => {
+  it('orders 50,000 voxels back-to-front with zScale folded into view direction and reuses scratch buffers', () => {
+    const n = 50_000;
+    const offsets = new Float32Array(n * 3);
+    const colors = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) {
+      offsets[i * 3] = ((i * 73) % 200) - 100;
+      offsets[i * 3 + 1] = ((i * 137) % 200) - 100;
+      offsets[i * 3 + 2] = (i % 20) - 10;
+      colors[i * 4] = (i % 255) / 255;
+      colors[i * 4 + 1] = 0.5;
+      colors[i * 4 + 2] = 0.25;
+      colors[i * 4 + 3] = 0.8;
+    }
+
+    const scratch = createVoxelSortScratch();
+    const dirX = 0.6;
+    const dirY = 0.4;
+    const dirZ = Math.sqrt(1 - dirX * dirX - dirY * dirY);
+    const zScale = 2.5;
+
+    const first = sortVoxelsBackToFront(offsets, colors, n, dirX, dirY, dirZ, zScale, scratch);
+    expect(first.sortedOffsets.length).toBe(n * 3);
+    expect(first.sortedColors.length).toBe(n * 4);
+
+    // Verify monotonic non-decreasing depth across buckets (tolerance = 1 bucket width)
+    let minD = Number.POSITIVE_INFINITY;
+    let maxD = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < n; i++) {
+      const d =
+        offsets[i * 3]! * dirX + offsets[i * 3 + 1]! * dirY + offsets[i * 3 + 2]! * dirZ * zScale;
+      if (d < minD) minD = d;
+      if (d > maxD) maxD = d;
+    }
+    const bucketTol = (maxD - minD) / 2047 + 1e-4;
+    let prevD = Number.NEGATIVE_INFINITY;
+    let violations = 0;
+    for (let i = 0; i < n; i++) {
+      const d =
+        first.sortedOffsets[i * 3]! * dirX +
+        first.sortedOffsets[i * 3 + 1]! * dirY +
+        first.sortedOffsets[i * 3 + 2]! * dirZ * zScale;
+      if (d < prevD - bucketTol) violations++;
+      if (d > prevD) prevD = d;
+    }
+    expect(violations).toBe(0);
+
+    // Second call reuses the exact same scratch buffers (zero reallocation)
+    const bufBefore = scratch.sortedOffsets.buffer;
+    const second = sortVoxelsBackToFront(offsets, colors, n, -dirX, dirY, dirZ, zScale, scratch);
+    expect(second.sortedOffsets.buffer).toBe(bufBefore);
   });
 });

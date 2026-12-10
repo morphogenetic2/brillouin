@@ -90,12 +90,19 @@ export function buildVoxelVolume(
   const refXAbs = validSlices[0]!.xAbs ?? 0;
   const refYAbs = validSlices[0]!.yAbs ?? 0;
 
-  // First pass: collect raw voxel coordinates & bounds
-  const rawX: number[] = [];
-  const rawY: number[] = [];
-  const rawZ: number[] = [];
-  const rawV: number[] = [];
-  const rawR: number[] = [];
+  // Pre-allocate exact upper-bound typed arrays to avoid dynamic JS array resizing on large stacks
+  let maxCapacity = 0;
+  for (let sIdx = 0; sIdx < validSlices.length; sIdx++) {
+    const geom = validSlices[sIdx]!.geom!;
+    maxCapacity += geom.nx * geom.ny;
+  }
+
+  const rawX = new Float32Array(maxCapacity);
+  const rawY = new Float32Array(maxCapacity);
+  const rawZ = new Float32Array(maxCapacity);
+  const rawV = new Float32Array(maxCapacity);
+  const rawR = new Uint8Array(maxCapacity);
+  let count = 0;
 
   let minX = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
@@ -121,8 +128,9 @@ export function buildVoxelVolume(
 
     for (let j = 0; j < geom.ny; j++) {
       const yUm = (j < s.yValuesMm.length ? s.yValuesMm[j]! * 1000 : y0 + j * stepUm) + stageDy;
+      const rowOff = j * geom.N;
       for (let i = 0; i < geom.nx; i++) {
-        const idx = j * geom.N + i;
+        const idx = rowOff + i;
         const reg = regs ? regs[idx]! : RegionCode.Background;
         if (reg === RegionCode.NoData) continue;
         const v = data[idx]!;
@@ -130,11 +138,12 @@ export function buildVoxelVolume(
 
         const xUm = (i < s.xValuesMm.length ? s.xValuesMm[i]! * 1000 : x0 + i * stepUm) + stageDx;
 
-        rawX.push(xUm);
-        rawY.push(yUm);
-        rawZ.push(zUm);
-        rawV.push(v);
-        rawR.push(reg);
+        rawX[count] = xUm;
+        rawY[count] = yUm;
+        rawZ[count] = zUm;
+        rawV[count] = v;
+        rawR[count] = reg;
+        count++;
 
         if (xUm < minX) minX = xUm;
         if (xUm > maxX) maxX = xUm;
@@ -148,7 +157,6 @@ export function buildVoxelVolume(
     }
   }
 
-  const count = rawV.length;
   if (count === 0) {
     return {
       count: 0,
@@ -170,30 +178,28 @@ export function buildVoxelVolume(
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
   const cz = (minZ + maxZ) / 2;
-  const spanX = Math.max(1e-6, maxX - minX);
-  const spanY = Math.max(1e-6, maxY - minY);
-  const spanZ = Math.max(1e-6, maxZ - minZ);
+  const invSpanX = 1 / Math.max(1e-6, maxX - minX);
+  const invSpanY = 1 / Math.max(1e-6, maxY - minY);
+  const invSpanZ = 1 / Math.max(1e-6, maxZ - minZ);
 
   const positions = new Float32Array(count * 3);
   const normCoords = new Float32Array(count * 3);
-  const values = new Float32Array(count);
-  const regions = new Uint8Array(count);
+  const values = count === maxCapacity ? rawV : rawV.slice(0, count);
+  const regions = count === maxCapacity ? rawR : rawR.slice(0, count);
 
   for (let k = 0; k < count; k++) {
     const x = rawX[k]!;
     const y = rawY[k]!;
     const z = rawZ[k]!;
-    positions[k * 3] = x - cx;
+    const p3 = k * 3;
+    positions[p3] = x - cx;
     // Flip Y so top-left of 2D map corresponds to +Y up in 3D view
-    positions[k * 3 + 1] = -(y - cy);
-    positions[k * 3 + 2] = z - cz;
+    positions[p3 + 1] = -(y - cy);
+    positions[p3 + 2] = z - cz;
 
-    normCoords[k * 3] = (x - minX) / spanX;
-    normCoords[k * 3 + 1] = (y - minY) / spanY;
-    normCoords[k * 3 + 2] = (z - minZ) / spanZ;
-
-    values[k] = rawV[k]!;
-    regions[k] = rawR[k]!;
+    normCoords[p3] = (x - minX) * invSpanX;
+    normCoords[p3 + 1] = (y - minY) * invSpanY;
+    normCoords[p3 + 2] = (z - minZ) * invSpanZ;
   }
 
   return {
@@ -308,6 +314,126 @@ export function projectWorldToScreen(
   return {
     x: (ndcX * 0.5 + 0.5) * width,
     y: (0.5 - ndcY * 0.5) * height,
+  };
+}
+
+const SORT_BUCKET_COUNT = 2048;
+
+export interface VoxelSortScratch {
+  capacity: number;
+  depths: Float32Array;
+  keys: Uint16Array;
+  buckets: Uint32Array;
+  sortedOffsets: Float32Array;
+  sortedColors: Float32Array;
+}
+
+export function createVoxelSortScratch(initialCapacity = 0): VoxelSortScratch {
+  const cap = Math.max(0, initialCapacity);
+  return {
+    capacity: cap,
+    depths: new Float32Array(cap),
+    keys: new Uint16Array(cap),
+    buckets: new Uint32Array(SORT_BUCKET_COUNT),
+    sortedOffsets: new Float32Array(cap * 3),
+    sortedColors: new Float32Array(cap * 4),
+  };
+}
+
+/**
+ * O(N) 2048-bucket counting sort that orders voxel instances strictly back-to-front
+ * (ascending dot(pos, viewDir)) into reusable scratch buffers with zero per-frame allocations.
+ * Expects unscaled Z in `offsets`; `zScale` is folded directly into `dirZ`.
+ */
+export function sortVoxelsBackToFront(
+  offsets: Float32Array,
+  colors: Float32Array,
+  count: number,
+  dirX: number,
+  dirY: number,
+  dirZ: number,
+  zScale: number,
+  scratch: VoxelSortScratch,
+): { sortedOffsets: Float32Array; sortedColors: Float32Array } {
+  if (count <= 1) {
+    return { sortedOffsets: offsets, sortedColors: colors };
+  }
+
+  if (scratch.capacity < count) {
+    scratch.capacity = count;
+    scratch.depths = new Float32Array(count);
+    scratch.keys = new Uint16Array(count);
+    scratch.sortedOffsets = new Float32Array(count * 3);
+    scratch.sortedColors = new Float32Array(count * 4);
+  }
+
+  const depths = scratch.depths;
+  const keys = scratch.keys;
+  const buckets = scratch.buckets;
+  const sortedOffsets = scratch.sortedOffsets;
+  const sortedColors = scratch.sortedColors;
+  const scaledDirZ = dirZ * zScale;
+
+  // Pass 1: compute view-space depth and min/max
+  let minD = Number.POSITIVE_INFINITY;
+  let maxD = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < count; i++) {
+    const p3 = i * 3;
+    const d = offsets[p3]! * dirX + offsets[p3 + 1]! * dirY + offsets[p3 + 2]! * scaledDirZ;
+    depths[i] = d;
+    if (d < minD) minD = d;
+    if (d > maxD) maxD = d;
+  }
+
+  const span = maxD - minD;
+  if (!(span > 1e-9)) {
+    return { sortedOffsets: offsets, sortedColors: colors };
+  }
+
+  // Pass 2: quantize depths to 0..2047 and count bucket sizes
+  buckets.fill(0);
+  const invSpan = (SORT_BUCKET_COUNT - 1) / span;
+  for (let i = 0; i < count; i++) {
+    let b = ((depths[i]! - minD) * invSpan) | 0;
+    if (b < 0) b = 0;
+    else if (b >= SORT_BUCKET_COUNT) b = SORT_BUCKET_COUNT - 1;
+    keys[i] = b;
+    buckets[b] = buckets[b]! + 1;
+  }
+
+  // Pass 3: exclusive prefix sum (ascending depth = back-to-front)
+  let acc = 0;
+  for (let b = 0; b < SORT_BUCKET_COUNT; b++) {
+    const c = buckets[b]!;
+    buckets[b] = acc;
+    acc += c;
+  }
+
+  // Pass 4: scatter into pre-allocated typed arrays
+  for (let i = 0; i < count; i++) {
+    const b = keys[i]!;
+    const dst = buckets[b]!;
+    buckets[b] = dst + 1;
+
+    const s3 = i * 3;
+    const d3 = dst * 3;
+    sortedOffsets[d3] = offsets[s3]!;
+    sortedOffsets[d3 + 1] = offsets[s3 + 1]!;
+    sortedOffsets[d3 + 2] = offsets[s3 + 2]!;
+
+    const s4 = i * 4;
+    const d4 = dst * 4;
+    sortedColors[d4] = colors[s4]!;
+    sortedColors[d4 + 1] = colors[s4 + 1]!;
+    sortedColors[d4 + 2] = colors[s4 + 2]!;
+    sortedColors[d4 + 3] = colors[s4 + 3]!;
+  }
+
+  return {
+    sortedOffsets:
+      sortedOffsets.length === count * 3 ? sortedOffsets : sortedOffsets.subarray(0, count * 3),
+    sortedColors:
+      sortedColors.length === count * 4 ? sortedColors : sortedColors.subarray(0, count * 4),
   };
 }
 

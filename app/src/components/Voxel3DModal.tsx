@@ -3,11 +3,14 @@ import { COLORMAP_OPTIONS, colormapCssGradient, sampleColormap } from '../core/c
 import { RegionCode, type ColormapName, type ParameterKey } from '../core/types';
 import {
   buildVoxelVolume,
+  createVoxelSortScratch,
   mat4LookAt,
   mat4Multiply,
   mat4Perspective,
   projectWorldToScreen,
+  sortVoxelsBackToFront,
   type VoxelSliceInput,
+  type VoxelSortScratch,
 } from '../core/voxel3d';
 import { triggerBlobDownload } from '../utils/canvasExports';
 
@@ -49,12 +52,14 @@ layout(location = 3) in vec4 aColor;
 
 uniform mat4 uMvp;
 uniform vec3 uVoxelScale;
+uniform float uZScale;
 
 out vec4 vColor;
 out vec3 vNormal;
 
 void main() {
-  vec3 worldPos = aPos * uVoxelScale + aOffset;
+  vec3 center = vec3(aOffset.xy, aOffset.z * uZScale);
+  vec3 worldPos = aPos * uVoxelScale + center;
   gl_Position = uMvp * vec4(worldPos, 1.0);
   vColor = aColor;
   vNormal = aNormal;
@@ -146,11 +151,43 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
   const [resizeTick, setResizeTick] = useState(0);
   const shellRef = useRef<HTMLDivElement | null>(null);
 
-  // Camera state: spherical orbit around target
-  const [yaw, setYaw] = useState(0.68);
-  const [pitch, setPitch] = useState(0.45);
-  const [distance, setDistance] = useState(340);
-  const [pan, setPan] = useState<[number, number, number]>([0, 0, 0]);
+  // Camera state kept in a ref (driven via requestAnimationFrame) so orbiting/panning/zooming
+  // never triggers React re-renders of the entire modal DOM tree.
+  const cameraRef = useRef<{
+    yaw: number;
+    pitch: number;
+    distance: number;
+    pan: [number, number, number];
+  }>({
+    yaw: 0.68,
+    pitch: 0.45,
+    distance: 340,
+    pan: [0, 0, 0],
+  });
+  const rafIdRef = useRef<number | null>(null);
+  const renderSceneRef = useRef<(transparentBg: boolean) => void>(() => {});
+  const sortScratchRef = useRef<VoxelSortScratch>(createVoxelSortScratch(0));
+  const gpuUploadRef = useRef<{
+    capacity: number;
+    instancedRef: { visibleCount: number; offsets: Float32Array; colors: Float32Array } | null;
+    isTransparent: boolean;
+    dirX: number;
+    dirY: number;
+    dirZ: number;
+    zScale: number;
+    lineKey: string;
+    lineVertCount: number;
+  }>({
+    capacity: 0,
+    instancedRef: null,
+    isTransparent: false,
+    dirX: Number.NaN,
+    dirY: Number.NaN,
+    dirZ: Number.NaN,
+    zScale: Number.NaN,
+    lineKey: '',
+    lineVertCount: 0,
+  });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -162,6 +199,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     colorBuf: WebGLBuffer;
     uMvp: WebGLUniformLocation | null;
     uVoxelScale: WebGLUniformLocation | null;
+    uZScale: WebGLUniformLocation | null;
     lineProgram: WebGLProgram;
     lineVao: WebGLVertexArrayObject;
     lineBuf: WebGLBuffer;
@@ -176,6 +214,23 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     pan: [number, number, number];
   } | null>(null);
 
+  const scheduleRender = useCallback(() => {
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      renderSceneRef.current(false);
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, []);
+
   const volume = useMemo(
     () => buildVoxelVolume(slices, param, useStageOffset),
     [slices, param, useStageOffset],
@@ -185,7 +240,8 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
   useEffect(() => {
     const diag = Math.hypot(volume.sizeXUm, volume.sizeYUm, volume.sizeZUm * zScale);
     if (diag > 0) {
-      setDistance(Math.max(60, diag * 1.65));
+      cameraRef.current.distance = Math.max(60, diag * 1.65);
+      scheduleRender();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [volume.sizeXUm, volume.sizeYUm, volume.sizeZUm]);
@@ -220,13 +276,25 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     };
   }, [volume.minVal, volume.maxVal, valueCutoffPct]);
 
-  // Filter & build base instance arrays (RGBA colors including per-voxel alpha)
+  // Pre-build a 256-entry RGB Float32 LUT so filtering/re-coloring never allocates per-voxel tuples
+  const colormapLut = useMemo(() => {
+    const lut = new Float32Array(256 * 3);
+    for (let i = 0; i < 256; i++) {
+      const [r, g, b] = sampleColormap(colormap, i / 255);
+      lut[i * 3] = r / 255;
+      lut[i * 3 + 1] = g / 255;
+      lut[i * 3 + 2] = b / 255;
+    }
+    return lut;
+  }, [colormap]);
+
+  // Filter & build base instance arrays (unscaled Z; uZScale applied in vertex shader)
   const instanced = useMemo(() => {
     const { count, positions, normCoords, values, regions, minVal, maxVal } = volume;
     if (count === 0) {
       return { visibleCount: 0, offsets: new Float32Array(0), colors: new Float32Array(0) };
     }
-    const span = maxVal > minVal ? maxVal - minVal : 1;
+    const invSpan = maxVal > minVal ? 1 / (maxVal - minVal) : 0;
     const xMinCut = clipX > 0 ? clipX / 100 - 1e-4 : -1;
     const xMaxCut = clipX < 0 ? 1 - Math.abs(clipX) / 100 + 1e-4 : 2;
     const yMinCut = clipY > 0 ? clipY / 100 - 1e-4 : -1;
@@ -234,47 +302,78 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     const zMinCut = clipZ > 0 ? clipZ / 100 - 1e-4 : -1;
     const zMaxCut = clipZ < 0 ? 1 - Math.abs(clipZ) / 100 + 1e-4 : 2;
 
-    const offsetsArr: number[] = [];
-    const colorsArr: number[] = [];
+    const offsets = new Float32Array(count * 3);
+    const colors = new Float32Array(count * 4);
+    const isRegionMode = colorMode === 'region';
+    const cutActive = cutoffInfo.active;
+    const cutHigher = cutoffInfo.keepHigher;
+    const cutThresh = cutoffInfo.threshold;
+    let vis = 0;
 
     for (let k = 0; k < count; k++) {
       const reg = regions[k]!;
-      if (reg === RegionCode.Foreground && !showFg) continue;
-      if (reg === RegionCode.Background && !showBg) continue;
-      if (reg === RegionCode.Excluded && !showEx) continue;
+      if (reg === RegionCode.Foreground) {
+        if (!showFg) continue;
+      } else if (reg === RegionCode.Background) {
+        if (!showBg) continue;
+      } else if (reg === RegionCode.Excluded) {
+        if (!showEx) continue;
+      }
 
-      const nx = normCoords[k * 3]!;
-      const ny = normCoords[k * 3 + 1]!;
-      const nz = normCoords[k * 3 + 2]!;
+      const p3 = k * 3;
+      const nx = normCoords[p3]!;
       if (nx < xMinCut || nx > xMaxCut) continue;
+      const ny = normCoords[p3 + 1]!;
       if (ny < yMinCut || ny > yMaxCut) continue;
+      const nz = normCoords[p3 + 2]!;
       if (nz < zMinCut || nz > zMaxCut) continue;
 
       const v = values[k]!;
-      if (cutoffInfo.active) {
-        if (cutoffInfo.keepHigher ? v < cutoffInfo.threshold : v > cutoffInfo.threshold) continue;
+      if (cutActive) {
+        if (cutHigher ? v < cutThresh : v > cutThresh) continue;
       }
 
-      offsetsArr.push(positions[k * 3]!, positions[k * 3 + 1]!, positions[k * 3 + 2]! * zScale);
+      const d3 = vis * 3;
+      offsets[d3] = positions[p3]!;
+      offsets[d3 + 1] = positions[p3 + 1]!;
+      offsets[d3 + 2] = positions[p3 + 2]!;
 
-      const t = Math.max(0, Math.min(1, (v - minVal) / span));
-      // Value-weighted alpha makes low-value background much more see-through than high-value cores
-      const voxelAlpha = valueWeightedAlpha ? Math.max(0.02, alpha * (0.04 + 0.96 * t * t)) : alpha;
+      let t = (v - minVal) * invSpan;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const voxelAlpha = valueWeightedAlpha
+        ? Math.max(0.02, alpha * (0.04 + 0.96 * t * t))
+        : alpha;
 
-      if (colorMode === 'region') {
-        if (reg === RegionCode.Foreground) colorsArr.push(0.13, 0.77, 0.37, voxelAlpha);
-        else if (reg === RegionCode.Background) colorsArr.push(0.23, 0.51, 0.96, voxelAlpha);
-        else colorsArr.push(0.96, 0.62, 0.04, voxelAlpha);
+      const d4 = vis * 4;
+      if (isRegionMode) {
+        if (reg === RegionCode.Foreground) {
+          colors[d4] = 0.13;
+          colors[d4 + 1] = 0.77;
+          colors[d4 + 2] = 0.37;
+        } else if (reg === RegionCode.Background) {
+          colors[d4] = 0.23;
+          colors[d4 + 1] = 0.51;
+          colors[d4 + 2] = 0.96;
+        } else {
+          colors[d4] = 0.96;
+          colors[d4 + 1] = 0.62;
+          colors[d4 + 2] = 0.04;
+        }
       } else {
-        const [r, g, b] = sampleColormap(colormap, t);
-        colorsArr.push(r / 255, g / 255, b / 255, voxelAlpha);
+        const lutIdx = ((t * 255 + 0.5) | 0) * 3;
+        colors[d4] = colormapLut[lutIdx]!;
+        colors[d4 + 1] = colormapLut[lutIdx + 1]!;
+        colors[d4 + 2] = colormapLut[lutIdx + 2]!;
       }
+      colors[d4 + 3] = voxelAlpha;
+      vis++;
     }
 
     return {
-      visibleCount: offsetsArr.length / 3,
-      offsets: new Float32Array(offsetsArr),
-      colors: new Float32Array(colorsArr),
+      visibleCount: vis,
+      offsets: vis === count ? offsets : offsets.subarray(0, vis * 3),
+      colors: vis === count ? colors : colors.subarray(0, vis * 4),
     };
   }, [
     volume,
@@ -285,14 +384,13 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     clipY,
     clipZ,
     cutoffInfo,
-    zScale,
     colorMode,
-    colormap,
+    colormapLut,
     alpha,
     valueWeightedAlpha,
   ]);
 
-  // Initialize WebGL2 once (alpha: true + preserveDrawingBuffer: true for clean PNG export)
+  // Initialize WebGL2 once; request high-performance GPU & omit preserveDrawingBuffer for fast swap-chain presentation
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -300,7 +398,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
       antialias: true,
       alpha: true,
       premultipliedAlpha: false,
-      preserveDrawingBuffer: true,
+      powerPreference: 'high-performance',
     });
     if (!gl) {
       setGlError('WebGL2 is not available in this browser.');
@@ -380,6 +478,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
         colorBuf,
         uMvp: gl.getUniformLocation(program, 'uMvp'),
         uVoxelScale: gl.getUniformLocation(program, 'uVoxelScale'),
+        uZScale: gl.getUniformLocation(program, 'uZScale'),
         lineProgram,
         lineVao,
         lineBuf,
@@ -396,6 +495,17 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
         gl.deleteVertexArray(lineVao);
         gl.deleteProgram(lineProgram);
         glStateRef.current = null;
+        gpuUploadRef.current = {
+          capacity: 0,
+          instancedRef: null,
+          isTransparent: false,
+          dirX: Number.NaN,
+          dirY: Number.NaN,
+          dirZ: Number.NaN,
+          zScale: Number.NaN,
+          lineKey: '',
+          lineVertCount: 0,
+        };
       };
     } catch (err) {
       setGlError(err instanceof Error ? err.message : String(err));
@@ -433,48 +543,6 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
       const proj = (x: number, y: number, z: number) =>
         projectWorldToScreen(mvp, x, y, z, cw, ch);
 
-      // Returns true if any visible voxel sits strictly closer to the camera
-      // and projects over the given screen-space rectangle [x0..x1] x [y0..y1]
-      const isOccludedByVoxels = (
-        worldPt: [number, number, number],
-        sx0: number,
-        sy0: number,
-        sx1: number,
-        sy1: number,
-      ): boolean => {
-        if (!occludeAxes || instanced.visibleCount === 0) return false;
-        // View-space depth along eye -> target (-dir): larger dot(pt, dir) is closer to camera
-        const ptDepth = worldPt[0] * dirX + worldPt[1] * dirY + worldPt[2] * dirZ;
-        const voxelRadius = Math.max(volume.dxUm, volume.dyUm, volume.dzUm * zScale) * voxelFill * 0.55;
-        const distToPt = Math.hypot(
-          worldPt[0] - eye[0],
-          worldPt[1] - eye[1],
-          worldPt[2] - eye[2],
-        );
-        const approxPxRad = (voxelRadius / Math.max(10, distToPt)) * ch * 1.1;
-
-        const offsets = instanced.offsets;
-        const n = instanced.visibleCount;
-        for (let i = 0; i < n; i++) {
-          const vx = offsets[i * 3]!;
-          const vy = offsets[i * 3 + 1]!;
-          const vz = offsets[i * 3 + 2]!;
-          const vDepth = vx * dirX + vy * dirY + vz * dirZ;
-          if (vDepth <= ptDepth + voxelRadius * 0.35) continue;
-          const sp = proj(vx, vy, vz);
-          if (!sp) continue;
-          if (
-            sp.x + approxPxRad >= sx0 &&
-            sp.x - approxPxRad <= sx1 &&
-            sp.y + approxPxRad >= sy0 &&
-            sp.y - approxPxRad <= sy1
-          ) {
-            return true;
-          }
-        }
-        return false;
-      };
-
       const origin = proj(-hx, -hy, -hz);
       const xWorld: [number, number, number] = [hx, -hy, -hz];
       const yWorld: [number, number, number] = [-hx, hy, -hz];
@@ -483,79 +551,176 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
       const yEnd = proj(yWorld[0], yWorld[1], yWorld[2]);
       const zEnd = proj(zWorld[0], zWorld[1], zWorld[2]);
 
-      const drawAxisTip = (
-        p0: { x: number; y: number } | null,
-        p1: { x: number; y: number } | null,
-        tipWorld: [number, number, number],
-        color: string,
-        label: string,
-      ) => {
-        if (!p0 || !p1) return;
-
-        // Arrowhead at tip (occluded if a voxel is in front of the tip)
-        const head = 7 * dpr;
-        if (!isOccludedByVoxels(tipWorld, p1.x - head, p1.y - head, p1.x + head, p1.y + head)) {
-          const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
-          ctx.fillStyle = color;
-          ctx.beginPath();
-          ctx.moveTo(p1.x, p1.y);
-          ctx.lineTo(p1.x - head * Math.cos(ang - 0.45), p1.y - head * Math.sin(ang - 0.45));
-          ctx.lineTo(p1.x - head * Math.cos(ang + 0.45), p1.y - head * Math.sin(ang + 0.45));
-          ctx.closePath();
-          ctx.fill();
-        }
-
-        // Place label cleanly past the arrowhead tip
-        const dx = p1.x - p0.x;
-        const dy = p1.y - p0.y;
-        const len = Math.hypot(dx, dy) || 1;
-        const ux = dx / len;
-        const uy = dy / len;
-
-        const fontSize = Math.round(12 * dpr);
-        ctx.font = `600 ${fontSize}px "JetBrains Mono", Consolas, monospace`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-
-        const metrics = ctx.measureText(label);
-        const padX = 5 * dpr;
-        const padY = 3 * dpr;
-        const boxW = metrics.width + padX * 2;
-        const boxH = fontSize + padY * 2;
-
-        const tipOffset = Math.abs(ux) * (boxW / 2) + Math.abs(uy) * (boxH / 2) + 8 * dpr;
-        const lx = Math.max(boxW / 2 + 4, Math.min(cw - boxW / 2 - 4, p1.x + ux * tipOffset));
-        const ly = Math.max(boxH / 2 + 4, Math.min(ch - boxH / 2 - 4, p1.y + uy * tipOffset));
-
-        // Occlude label when a closer voxel sits over its screen box
-        if (
-          isOccludedByVoxels(
-            tipWorld,
-            lx - boxW / 2,
-            ly - boxH / 2,
-            lx + boxW / 2,
-            ly + boxH / 2,
-          )
-        ) {
-          return;
-        }
-
-        ctx.fillStyle = 'rgba(9, 14, 24, 0.85)';
-        ctx.fillRect(lx - boxW / 2, ly - boxH / 2, boxW, boxH);
-        ctx.strokeStyle = color;
-        ctx.lineWidth = Math.max(1, dpr);
-        ctx.strokeRect(lx - boxW / 2, ly - boxH / 2, boxW, boxH);
-        ctx.fillStyle = '#f8fafc';
-        ctx.fillText(label, lx, ly);
-      };
+      const head = 7 * dpr;
+      const fontSize = Math.round(12 * dpr);
+      ctx.font = `600 ${fontSize}px "JetBrains Mono", Consolas, monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
 
       const xText = showDimensionLabels ? `X: ${volume.sizeXUm.toFixed(1)} µm` : 'X';
       const yText = showDimensionLabels ? `Y: ${volume.sizeYUm.toFixed(1)} µm` : 'Y';
       const zText = showDimensionLabels ? `Z: ${volume.sizeZUm.toFixed(1)} µm` : 'Z';
 
-      drawAxisTip(origin, xEnd, xWorld, '#f87171', xText);
-      drawAxisTip(origin, yEnd, yWorld, '#4ade80', yText);
-      drawAxisTip(origin, zEnd, zWorld, '#38bdf8', zText);
+      interface TipLayout {
+        p0: { x: number; y: number };
+        p1: { x: number; y: number };
+        color: string;
+        label: string;
+        tipDepth: number;
+        approxPxRad: number;
+        lx: number;
+        ly: number;
+        boxW: number;
+        boxH: number;
+        arrowOccluded: boolean;
+        labelOccluded: boolean;
+      }
+
+      const voxelRadius =
+        Math.max(volume.dxUm, volume.dyUm, volume.dzUm * zScale) * voxelFill * 0.55;
+      const depthMargin = voxelRadius * 0.35;
+      // Maximum possible voxel depth inside the bounding box; tips on the front side skip scanning
+      const maxBoxDepth = Math.abs(hx * dirX) + Math.abs(hy * dirY) + Math.abs(hz * dirZ);
+
+      const rawTips: Array<{
+        p1: { x: number; y: number } | null;
+        world: [number, number, number];
+        color: string;
+        label: string;
+      }> = [
+        { p1: xEnd, world: xWorld, color: '#f87171', label: xText },
+        { p1: yEnd, world: yWorld, color: '#4ade80', label: yText },
+        { p1: zEnd, world: zWorld, color: '#38bdf8', label: zText },
+      ];
+
+      const tips: TipLayout[] = [];
+      if (origin) {
+        const padX = 5 * dpr;
+        const padY = 3 * dpr;
+        for (const rt of rawTips) {
+          if (!rt.p1) continue;
+          const dx = rt.p1.x - origin.x;
+          const dy = rt.p1.y - origin.y;
+          const len = Math.hypot(dx, dy) || 1;
+          const ux = dx / len;
+          const uy = dy / len;
+          const boxW = ctx.measureText(rt.label).width + padX * 2;
+          const boxH = fontSize + padY * 2;
+          const tipOffset = Math.abs(ux) * (boxW / 2) + Math.abs(uy) * (boxH / 2) + 8 * dpr;
+          const lx = Math.max(boxW / 2 + 4, Math.min(cw - boxW / 2 - 4, rt.p1.x + ux * tipOffset));
+          const ly = Math.max(boxH / 2 + 4, Math.min(ch - boxH / 2 - 4, rt.p1.y + uy * tipOffset));
+          const tipDepth = rt.world[0] * dirX + rt.world[1] * dirY + rt.world[2] * dirZ;
+          const distToPt = Math.hypot(
+            rt.world[0] - eye[0],
+            rt.world[1] - eye[1],
+            rt.world[2] - eye[2],
+          );
+          const approxPxRad = (voxelRadius / Math.max(10, distToPt)) * ch * 1.1;
+          tips.push({
+            p0: origin,
+            p1: rt.p1,
+            color: rt.color,
+            label: rt.label,
+            tipDepth,
+            approxPxRad,
+            lx,
+            ly,
+            boxW,
+            boxH,
+            arrowOccluded: false,
+            labelOccluded: false,
+          });
+        }
+      }
+
+      // Single zero-allocation pass for all axis arrowheads & labels combined
+      if (occludeAxes && instanced.visibleCount > 0 && tips.length > 0) {
+        const candidates = tips.filter((t) => t.tipDepth + depthMargin < maxBoxDepth);
+        if (candidates.length > 0) {
+          let minThresholdDepth = Number.POSITIVE_INFINITY;
+          for (const t of candidates) {
+            const th = t.tipDepth + depthMargin;
+            if (th < minThresholdDepth) minThresholdDepth = th;
+          }
+
+          const offsets = instanced.offsets;
+          const n = instanced.visibleCount;
+          const stride = dragRef.current && n > 12000 ? Math.ceil(n / 8000) : 1;
+          const m0 = mvp[0]!, m1 = mvp[1]!, m3 = mvp[3]!;
+          const m4 = mvp[4]!, m5 = mvp[5]!, m7 = mvp[7]!;
+          const m8 = mvp[8]!, m9 = mvp[9]!, m11 = mvp[11]!;
+          const m12 = mvp[12]!, m13 = mvp[13]!, m15 = mvp[15]!;
+          const halfW = cw * 0.5;
+          const halfH = ch * 0.5;
+          const scaledDirZ = dirZ * zScale;
+          let remaining = candidates.length * 2;
+
+          for (let i = 0; i < n && remaining > 0; i += stride) {
+            const p3 = i * 3;
+            const vx = offsets[p3]!;
+            const vy = offsets[p3 + 1]!;
+            const rawZ = offsets[p3 + 2]!;
+            const vDepth = vx * dirX + vy * dirY + rawZ * scaledDirZ;
+            if (vDepth <= minThresholdDepth) continue;
+
+            const vz = rawZ * zScale;
+            const clipW = m3 * vx + m7 * vy + m11 * vz + m15;
+            if (clipW <= 1e-5) continue;
+            const invW = 1 / clipW;
+            const sx = ((m0 * vx + m4 * vy + m8 * vz + m12) * invW + 1) * halfW;
+            const sy = (1 - (m1 * vx + m5 * vy + m9 * vz + m13) * invW) * halfH;
+
+            for (let c = 0; c < candidates.length; c++) {
+              const t = candidates[c]!;
+              if (t.arrowOccluded && t.labelOccluded) continue;
+              if (vDepth <= t.tipDepth + depthMargin) continue;
+              const r = t.approxPxRad;
+              if (
+                !t.arrowOccluded &&
+                sx + r >= t.p1.x - head &&
+                sx - r <= t.p1.x + head &&
+                sy + r >= t.p1.y - head &&
+                sy - r <= t.p1.y + head
+              ) {
+                t.arrowOccluded = true;
+                remaining--;
+              }
+              if (
+                !t.labelOccluded &&
+                sx + r >= t.lx - t.boxW / 2 &&
+                sx - r <= t.lx + t.boxW / 2 &&
+                sy + r >= t.ly - t.boxH / 2 &&
+                sy - r <= t.ly + t.boxH / 2
+              ) {
+                t.labelOccluded = true;
+                remaining--;
+              }
+            }
+          }
+        }
+      }
+
+      for (const t of tips) {
+        if (!t.arrowOccluded) {
+          const ang = Math.atan2(t.p1.y - t.p0.y, t.p1.x - t.p0.x);
+          ctx.fillStyle = t.color;
+          ctx.beginPath();
+          ctx.moveTo(t.p1.x, t.p1.y);
+          ctx.lineTo(t.p1.x - head * Math.cos(ang - 0.45), t.p1.y - head * Math.sin(ang - 0.45));
+          ctx.lineTo(t.p1.x - head * Math.cos(ang + 0.45), t.p1.y - head * Math.sin(ang + 0.45));
+          ctx.closePath();
+          ctx.fill();
+        }
+        if (!t.labelOccluded) {
+          ctx.fillStyle = 'rgba(9, 14, 24, 0.85)';
+          ctx.fillRect(t.lx - t.boxW / 2, t.ly - t.boxH / 2, t.boxW, t.boxH);
+          ctx.strokeStyle = t.color;
+          ctx.lineWidth = Math.max(1, dpr);
+          ctx.strokeRect(t.lx - t.boxW / 2, t.ly - t.boxH / 2, t.boxW, t.boxH);
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(t.label, t.lx, t.ly);
+        }
+      }
     },
     [showAxes, occludeAxes, showDimensionLabels, volume, zScale, instanced, voxelFill],
   );
@@ -573,6 +738,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
         colorBuf,
         uMvp,
         uVoxelScale,
+        uZScale,
         lineProgram,
         lineVao,
         lineBuf,
@@ -597,6 +763,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
       gl.enable(gl.DEPTH_TEST);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
+      const { yaw, pitch, distance, pan } = cameraRef.current;
       const cosP = Math.cos(pitch);
       const dirX = cosP * Math.sin(yaw);
       const dirY = Math.sin(pitch);
@@ -616,55 +783,63 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
       const view = mat4LookAt(eye, pan, [0, 1, 0]);
       const mvp = mat4Multiply(proj, view);
 
+      const upload = gpuUploadRef.current;
+
       const draw3DAxesLines = (depthTest: boolean) => {
         if (!showAxes || volume.count === 0) return;
         const hx = volume.sizeXUm / 2;
         const hy = volume.sizeYUm / 2;
         const hz = (volume.sizeZUm * zScale) / 2;
+        const lineKey = `${hx.toFixed(3)}|${hy.toFixed(3)}|${hz.toFixed(3)}`;
 
-        const verts: number[] = [];
-        const pushSeg = (
-          a: [number, number, number],
-          b: [number, number, number],
-          c: [number, number, number, number],
-        ) => {
-          verts.push(a[0], a[1], a[2], c[0], c[1], c[2], c[3]);
-          verts.push(b[0], b[1], b[2], c[0], c[1], c[2], c[3]);
-        };
+        if (upload.lineKey !== lineKey) {
+          const verts: number[] = [];
+          const pushSeg = (
+            a: [number, number, number],
+            b: [number, number, number],
+            c: [number, number, number, number],
+          ) => {
+            verts.push(a[0], a[1], a[2], c[0], c[1], c[2], c[3]);
+            verts.push(b[0], b[1], b[2], c[0], c[1], c[2], c[3]);
+          };
 
-        // Remaining 9 bounding-box edges in subtle slate
-        const boxCol: [number, number, number, number] = [0.58, 0.64, 0.72, 0.35];
-        const corners: [number, number, number][] = [
-          [-hx, -hy, -hz],
-          [hx, -hy, -hz],
-          [hx, hy, -hz],
-          [-hx, hy, -hz],
-          [-hx, -hy, hz],
-          [hx, -hy, hz],
-          [hx, hy, hz],
-          [-hx, hy, hz],
-        ];
-        const boxEdges: [number, number][] = [
-          [1, 2],
-          [2, 3],
-          [4, 5],
-          [5, 6],
-          [6, 7],
-          [7, 4],
-          [1, 5],
-          [2, 6],
-          [3, 7],
-        ];
-        for (const [ia, ib] of boxEdges) {
-          pushSeg(corners[ia]!, corners[ib]!, boxCol);
+          const boxCol: [number, number, number, number] = [0.58, 0.64, 0.72, 0.35];
+          const corners: [number, number, number][] = [
+            [-hx, -hy, -hz],
+            [hx, -hy, -hz],
+            [hx, hy, -hz],
+            [-hx, hy, -hz],
+            [-hx, -hy, hz],
+            [hx, -hy, hz],
+            [hx, hy, hz],
+            [-hx, hy, hz],
+          ];
+          const boxEdges: [number, number][] = [
+            [1, 2],
+            [2, 3],
+            [4, 5],
+            [5, 6],
+            [6, 7],
+            [7, 4],
+            [1, 5],
+            [2, 6],
+            [3, 7],
+          ];
+          for (const [ia, ib] of boxEdges) {
+            pushSeg(corners[ia]!, corners[ib]!, boxCol);
+          }
+
+          pushSeg([-hx, -hy, -hz], [hx, -hy, -hz], [0.97, 0.44, 0.44, 1.0]);
+          pushSeg([-hx, -hy, -hz], [-hx, hy, -hz], [0.29, 0.87, 0.5, 1.0]);
+          pushSeg([-hx, -hy, -hz], [-hx, -hy, hz], [0.22, 0.74, 0.97, 1.0]);
+
+          const data = new Float32Array(verts);
+          gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+          gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+          upload.lineKey = lineKey;
+          upload.lineVertCount = data.length / 7;
         }
 
-        // Primary X, Y, Z axes from (-hx, -hy, -hz)
-        pushSeg([-hx, -hy, -hz], [hx, -hy, -hz], [0.97, 0.44, 0.44, 1.0]);
-        pushSeg([-hx, -hy, -hz], [-hx, hy, -hz], [0.29, 0.87, 0.5, 1.0]);
-        pushSeg([-hx, -hy, -hz], [-hx, -hy, hz], [0.22, 0.74, 0.97, 1.0]);
-
-        const data = new Float32Array(verts);
         if (depthTest) {
           gl.enable(gl.DEPTH_TEST);
           gl.depthMask(true);
@@ -681,10 +856,8 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
         );
         gl.useProgram(lineProgram);
         gl.bindVertexArray(lineVao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
         gl.uniformMatrix4fv(uLineMvp, false, mvp);
-        gl.drawArrays(gl.LINES, 0, data.length / 7);
+        gl.drawArrays(gl.LINES, 0, upload.lineVertCount);
         gl.bindVertexArray(null);
       };
 
@@ -695,36 +868,52 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
 
       const n = instanced.visibleCount;
       if (n > 0) {
+        const uploadInstanceBuffers = (offData: Float32Array, colData: Float32Array) => {
+          if (n > upload.capacity) {
+            upload.capacity = n;
+            gl.bindBuffer(gl.ARRAY_BUFFER, offsetBuf);
+            gl.bufferData(gl.ARRAY_BUFFER, offData, gl.DYNAMIC_DRAW);
+            gl.bindBuffer(gl.ARRAY_BUFFER, colorBuf);
+            gl.bufferData(gl.ARRAY_BUFFER, colData, gl.DYNAMIC_DRAW);
+          } else {
+            gl.bindBuffer(gl.ARRAY_BUFFER, offsetBuf);
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, offData);
+            gl.bindBuffer(gl.ARRAY_BUFFER, colorBuf);
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, colData);
+          }
+        };
+
         gl.enable(gl.DEPTH_TEST);
         if (isTransparent) {
-          const order = new Int32Array(n);
-          const depths = new Float32Array(n);
-          const srcOff = instanced.offsets;
-          for (let i = 0; i < n; i++) {
-            order[i] = i;
-            depths[i] =
-              srcOff[i * 3]! * dirX + srcOff[i * 3 + 1]! * dirY + srcOff[i * 3 + 2]! * dirZ;
-          }
-          order.sort((a, b) => depths[a]! - depths[b]!);
+          const dataChanged =
+            upload.instancedRef !== instanced ||
+            !upload.isTransparent ||
+            upload.zScale !== zScale;
+          const dirDot = dirX * upload.dirX + dirY * upload.dirY + dirZ * upload.dirZ;
+          const isOrbiting = dragRef.current?.mode === 'orbit';
+          // Skip redundant re-sort on zoom/pan (dirDot === 1) or tiny sub-2.5deg orbit steps
+          const angleThreshold = isOrbiting ? 0.999 : 0.999999;
+          const needsSort = dataChanged || !Number.isFinite(dirDot) || dirDot < angleThreshold;
 
-          const sortedOff = new Float32Array(n * 3);
-          const sortedCol = new Float32Array(n * 4);
-          const srcCol = instanced.colors;
-          for (let i = 0; i < n; i++) {
-            const idx = order[i]!;
-            sortedOff[i * 3] = srcOff[idx * 3]!;
-            sortedOff[i * 3 + 1] = srcOff[idx * 3 + 1]!;
-            sortedOff[i * 3 + 2] = srcOff[idx * 3 + 2]!;
-            sortedCol[i * 4] = srcCol[idx * 4]!;
-            sortedCol[i * 4 + 1] = srcCol[idx * 4 + 1]!;
-            sortedCol[i * 4 + 2] = srcCol[idx * 4 + 2]!;
-            sortedCol[i * 4 + 3] = srcCol[idx * 4 + 3]!;
+          if (needsSort) {
+            const { sortedOffsets, sortedColors } = sortVoxelsBackToFront(
+              instanced.offsets,
+              instanced.colors,
+              n,
+              dirX,
+              dirY,
+              dirZ,
+              zScale,
+              sortScratchRef.current,
+            );
+            uploadInstanceBuffers(sortedOffsets, sortedColors);
+            upload.instancedRef = instanced;
+            upload.isTransparent = true;
+            upload.dirX = dirX;
+            upload.dirY = dirY;
+            upload.dirZ = dirZ;
+            upload.zScale = zScale;
           }
-
-          gl.bindBuffer(gl.ARRAY_BUFFER, offsetBuf);
-          gl.bufferData(gl.ARRAY_BUFFER, sortedOff, gl.DYNAMIC_DRAW);
-          gl.bindBuffer(gl.ARRAY_BUFFER, colorBuf);
-          gl.bufferData(gl.ARRAY_BUFFER, sortedCol, gl.DYNAMIC_DRAW);
 
           gl.enable(gl.BLEND);
           gl.blendFuncSeparate(
@@ -735,10 +924,15 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
           );
           gl.depthMask(false);
         } else {
-          gl.bindBuffer(gl.ARRAY_BUFFER, offsetBuf);
-          gl.bufferData(gl.ARRAY_BUFFER, instanced.offsets, gl.DYNAMIC_DRAW);
-          gl.bindBuffer(gl.ARRAY_BUFFER, colorBuf);
-          gl.bufferData(gl.ARRAY_BUFFER, instanced.colors, gl.DYNAMIC_DRAW);
+          if (upload.instancedRef !== instanced || upload.isTransparent) {
+            uploadInstanceBuffers(instanced.offsets, instanced.colors);
+            upload.instancedRef = instanced;
+            upload.isTransparent = false;
+            upload.dirX = Number.NaN;
+            upload.dirY = Number.NaN;
+            upload.dirZ = Number.NaN;
+            upload.zScale = zScale;
+          }
 
           gl.disable(gl.BLEND);
           gl.depthMask(true);
@@ -753,6 +947,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
           volume.dyUm * voxelFill,
           volume.dzUm * zScale * voxelFill,
         );
+        gl.uniform1f(uZScale, zScale);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, n);
         gl.bindVertexArray(null);
       }
@@ -766,7 +961,6 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
 
       gl.enable(gl.DEPTH_TEST);
       gl.depthMask(true);
-      gl.finish();
 
       drawAxesOverlay(mvp, cw, ch, dpr, eye, dirX, dirY, dirZ);
     },
@@ -775,10 +969,6 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
       isTransparent,
       showAxes,
       occludeAxes,
-      yaw,
-      pitch,
-      distance,
-      pan,
       voxelFill,
       zScale,
       volume,
@@ -786,10 +976,12 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     ],
   );
 
-  // Render live frame
+  renderSceneRef.current = renderScene;
+
+  // Render live frame whenever data, visual settings, or canvas size change
   useEffect(() => {
-    renderScene(false);
-  }, [renderScene, resizeTick]);
+    scheduleRender();
+  }, [renderScene, resizeTick, scheduleRender]);
 
   // Re-render crisply whenever the 3D canvas container is resized
   useEffect(() => {
@@ -877,6 +1069,9 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     }
 
     ctx.drawImage(canvas, 0, 0);
+    if (exportTransparentBg) {
+      renderScene(false);
+    }
     if (showAxes && overlayCanvasRef.current) {
       ctx.drawImage(overlayCanvasRef.current, 0, 0);
     }
@@ -924,34 +1119,36 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
       if (blob) {
         triggerBlobDownload(blob, `brillouin_3d_${param}_${colorMode}.png`);
       }
-      if (exportTransparentBg) renderScene(false);
     }, 'image/png');
   };
 
-  // Non-passive wheel zoom
+  // Non-passive wheel zoom (ref-driven, zero React re-renders)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const factor = e.deltaY > 0 ? 1.12 : 1 / 1.12;
-      setDistance((d) => Math.max(20, Math.min(4000, d * factor)));
+      const cur = cameraRef.current.distance;
+      cameraRef.current.distance = Math.max(20, Math.min(20000, cur * factor));
+      scheduleRender();
     };
     canvas.addEventListener('wheel', onWheel, { passive: false });
     return () => canvas.removeEventListener('wheel', onWheel);
-  }, []);
+  }, [scheduleRender]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     const mode = e.button === 1 || e.button === 2 || e.shiftKey ? 'pan' : 'orbit';
+    const cam = cameraRef.current;
     dragRef.current = {
       mode,
       sx: e.clientX,
       sy: e.clientY,
-      yaw,
-      pitch,
-      pan: [...pan] as [number, number, number],
+      yaw: cam.yaw,
+      pitch: cam.pitch,
+      pan: [...cam.pan] as [number, number, number],
     };
   };
 
@@ -960,42 +1157,49 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     if (!d) return;
     const dx = e.clientX - d.sx;
     const dy = e.clientY - d.sy;
+    const cam = cameraRef.current;
     if (d.mode === 'orbit') {
-      setYaw(d.yaw - dx * 0.008);
-      setPitch(Math.max(-1.5, Math.min(1.5, d.pitch + dy * 0.008)));
+      cam.yaw = d.yaw - dx * 0.008;
+      cam.pitch = Math.max(-1.5, Math.min(1.5, d.pitch + dy * 0.008));
     } else {
-      const scalePan = distance * 0.0018;
-      const rightX = Math.cos(yaw);
-      const rightZ = -Math.sin(yaw);
-      setPan([
+      const scalePan = cam.distance * 0.0018;
+      const rightX = Math.cos(cam.yaw);
+      const rightZ = -Math.sin(cam.yaw);
+      cam.pan = [
         d.pan[0] - dx * scalePan * rightX,
         d.pan[1] + dy * scalePan,
         d.pan[2] - dx * scalePan * rightZ,
-      ]);
+      ];
     }
+    scheduleRender();
   };
 
   const handlePointerUp = () => {
+    if (!dragRef.current) return;
     dragRef.current = null;
+    // Trigger one crisp idle frame for exact final sort & full axis occlusion check
+    scheduleRender();
   };
 
   const resetCamera = (preset: 'iso' | 'xy' | 'xz' | 'yz') => {
-    setPan([0, 0, 0]);
+    const cam = cameraRef.current;
+    cam.pan = [0, 0, 0];
     const diag = Math.hypot(volume.sizeXUm, volume.sizeYUm, volume.sizeZUm * zScale);
-    setDistance(Math.max(60, diag * 1.65));
+    cam.distance = Math.max(60, diag * 1.65);
     if (preset === 'iso') {
-      setYaw(0.68);
-      setPitch(0.45);
+      cam.yaw = 0.68;
+      cam.pitch = 0.45;
     } else if (preset === 'xy') {
-      setYaw(0);
-      setPitch(0);
+      cam.yaw = 0;
+      cam.pitch = 0;
     } else if (preset === 'xz') {
-      setYaw(0);
-      setPitch(1.48);
+      cam.yaw = 0;
+      cam.pitch = 1.48;
     } else {
-      setYaw(Math.PI / 2);
-      setPitch(0);
+      cam.yaw = Math.PI / 2;
+      cam.pitch = 0;
     }
+    scheduleRender();
   };
 
   const shellStyle: React.CSSProperties | undefined = isFullscreen
