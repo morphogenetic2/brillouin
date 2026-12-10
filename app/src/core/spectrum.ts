@@ -67,10 +67,66 @@ export function shiftGHzToWavelength(shiftGHz: number, laserNm: number): number 
   return 1 / (1 / laserNm - shiftGHz / C_NM_GHZ);
 }
 
-function evalLorentzian(x: number, baseline: number, amp: number, center: number, fwhm: number): number {
+export function evalLorentzian(
+  x: number,
+  baseline: number,
+  amp: number,
+  center: number,
+  fwhm: number,
+): number {
   const half = Math.max(1e-4, fwhm / 2);
   const u = (x - center) / half;
   return baseline + amp / (1 + u * u);
+}
+
+/**
+ * Analytically resamples a fitted Lorentzian curve at `numSamples` finely spaced points
+ * strictly across the visible interval `[xStart, xEnd]` (clamped to the peak's valid domain:
+ * Anti-Stokes <= -1.6 GHz, Stokes >= +1.6 GHz), so zoomed-in peaks always render smoothly.
+ */
+export function sampleLorentzianPoints(
+  peak: LorentzianPeakFit,
+  side: 'antiStokes' | 'stokes',
+  xAxisMode: 'ghz' | 'nm',
+  rayleighNm: number,
+  viewXMin: number,
+  viewXMax: number,
+  dataXMin: number,
+  dataXMax: number,
+  numSamples = 480,
+): { xs: Float64Array; ys: Float64Array } {
+  if (!peak.valid || !(peak.fwhmGHz > 0) || viewXMax <= viewXMin) {
+    return { xs: new Float64Array(0), ys: new Float64Array(0) };
+  }
+
+  // Domain bounds for this peak side (matches Anti-Stokes <= -1.6 GHz, Stokes >= +1.6 GHz)
+  const cutoffGHz = side === 'antiStokes' ? -1.6 : 1.6;
+  const cutoffX =
+    xAxisMode === 'ghz' ? cutoffGHz : shiftGHzToWavelength(cutoffGHz, rayleighNm);
+
+  const domLo = side === 'antiStokes' ? dataXMin : Math.max(dataXMin, cutoffX);
+  const domHi = side === 'antiStokes' ? Math.min(dataXMax, cutoffX) : dataXMax;
+
+  // Include generous margin beyond view edges so middle-button panning stays continuous mid-drag
+  const pad = (viewXMax - viewXMin) * 0.25;
+  const lo = Math.max(domLo, viewXMin - pad);
+  const hi = Math.min(domHi, viewXMax + pad);
+  if (!(hi > lo)) {
+    return { xs: new Float64Array(0), ys: new Float64Array(0) };
+  }
+
+  const count = Math.max(2, numSamples);
+  const xs = new Float64Array(count);
+  const ys = new Float64Array(count);
+  const step = (hi - lo) / (count - 1);
+
+  for (let i = 0; i < count; i++) {
+    const xv = lo + i * step;
+    const shiftGHz = xAxisMode === 'ghz' ? xv : wavelengthToShiftGHz(xv, rayleighNm);
+    xs[i] = xv;
+    ys[i] = evalLorentzian(shiftGHz, peak.baseline, peak.amplitude, peak.centerGHz, peak.fwhmGHz);
+  }
+  return { xs, ys };
 }
 
 /**
@@ -487,6 +543,55 @@ export function computeAxisDragZoomRange(
     y1: anchor + frac * newSpan,
     y0: anchor - (1 - frac) * newSpan,
   };
+}
+
+export interface NiceTicksResult {
+  values: number[];
+  step: number;
+  decimals: number;
+}
+
+/**
+ * Generates clean, data-anchored tick values (steps of 1, 2, 2.5, 5 × 10^k)
+ * aligned to `anchor` (e.g. 0 GHz or 660 nm) so grid lines and tick labels move
+ * naturally with the spectrum during pan and zoom.
+ */
+export function generateNiceTicks(
+  min: number,
+  max: number,
+  targetCount = 6,
+  anchor = 0,
+): NiceTicksResult {
+  const span = max - min;
+  if (!(span > 0) || !Number.isFinite(span)) {
+    return { values: [], step: 1, decimals: 0 };
+  }
+  const rawStep = span / Math.max(2, targetCount);
+  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const norm = rawStep / mag;
+  let niceMult = 1;
+  if (norm <= 1.2) niceMult = 1;
+  else if (norm <= 2.2) niceMult = 2;
+  else if (norm <= 3.5) niceMult = 2.5;
+  else if (norm <= 7.5) niceMult = 5;
+  else niceMult = 10;
+
+  const step = niceMult * mag;
+  const exp = Math.floor(Math.log10(step));
+  const decimals = Math.min(6, Math.max(0, -exp + (niceMult === 2.5 ? 1 : 0)));
+
+  const kStart = Math.ceil((min - anchor) / step - 1e-9);
+  const kEnd = Math.floor((max - anchor) / step + 1e-9);
+  const count = Math.min(32, Math.max(0, kEnd - kStart + 1));
+  const values: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const raw = anchor + (kStart + i) * step;
+    const cleaned = Math.abs(raw) < step * 1e-6 ? 0 : raw;
+    if (cleaned >= min - step * 1e-6 && cleaned <= max + step * 1e-6) {
+      values.push(cleaned);
+    }
+  }
+  return { values, step, decimals };
 }
 
 /**

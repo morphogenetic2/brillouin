@@ -1,5 +1,10 @@
 import { sampleColormap } from '../core/colormaps';
 import { buildInpaintedRgba } from '../core/geometry';
+import {
+  encodeBmp24,
+  encodeTiff24,
+  type SpectrumExportFormat,
+} from '../core/imageEncoders';
 import { RegionCode, type ColormapName, type GridGeometry } from '../core/types';
 
 export function triggerBlobDownload(blob: Blob, filename: string): void {
@@ -275,4 +280,73 @@ export async function exportOverlayPng(
   }
 
   await canvasToPngDownload(canvas, `overlay_${sanitizeFilename(sliceId)}.png`);
+}
+
+function rasterizeSvgToCanvas(
+  svgMarkup: string,
+  width: number,
+  height: number,
+  scale = 2,
+): Promise<HTMLCanvasElement> {
+  return new Promise((resolve, reject) => {
+    const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(width * scale);
+        canvas.height = Math.round(height * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas 2D context unavailable'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Failed to render spectrum SVG for export'));
+    };
+    img.src = url;
+  });
+}
+
+/**
+ * Exports a standalone spectrum SVG in the user-chosen format (SVG, PNG, BMP, or TIFF).
+ * Raster formats are rendered at 2x resolution for crisp publication output.
+ */
+export async function exportSpectrumGraphic(
+  svgMarkup: string,
+  width: number,
+  height: number,
+  format: SpectrumExportFormat,
+  baseFilename: string,
+): Promise<void> {
+  const safeName = sanitizeFilename(baseFilename);
+  if (format === 'svg') {
+    downloadTextFile(svgMarkup, `${safeName}.svg`, 'image/svg+xml;charset=utf-8');
+    return;
+  }
+
+  const canvas = await rasterizeSvgToCanvas(svgMarkup, width, height, 2);
+  if (format === 'png') {
+    await canvasToPngDownload(canvas, `${safeName}.png`);
+    return;
+  }
+
+  const ctx = canvas.getContext('2d')!;
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  if (format === 'bmp') {
+    const bmpBytes = encodeBmp24(imgData.data, canvas.width, canvas.height);
+    triggerBlobDownload(new Blob([bmpBytes.slice()], { type: 'image/bmp' }), `${safeName}.bmp`);
+    return;
+  }
+
+  const tiffBytes = encodeTiff24(imgData.data, canvas.width, canvas.height);
+  triggerBlobDownload(new Blob([tiffBytes.slice()], { type: 'image/tiff' }), `${safeName}.tiff`);
 }

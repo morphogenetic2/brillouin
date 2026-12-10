@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { buildBatchPlan } from '../src/core/batch';
 import { decodeBmp } from '../src/core/bmp';
 import {
+  buildSpectrumExportSvg,
+  encodeBmp24,
+  encodeTiff24,
+} from '../src/core/imageEncoders';
+import {
   COLORMAP_OPTIONS,
   colormapCssGradient,
   getColormapOverlayStyle,
@@ -44,7 +49,9 @@ import {
 import {
   computeAxisDragZoomRange,
   computePlotSvgTransform,
+  generateNiceTicks,
   parseSpectrumCsv,
+  sampleLorentzianPoints,
 } from '../src/core/spectrum';
 import { parseSession, serializeSession } from '../src/core/session';
 import {
@@ -1073,5 +1080,135 @@ describe('spectrum axis-drag zoom & SVG transform', () => {
 
     expect(xOld * sx + tx).toBeCloseTo(xExpected, 6);
     expect(yOld * sy + ty).toBeCloseTo(yExpected, 6);
+  });
+});
+
+describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
+  it('encodes 24-bit BMP with row padding and round-trips losslessly via decodeBmp', () => {
+    const w = 5; // 5 * 3 = 15 -> padded stride 16
+    const h = 3;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = (y * w + x) * 4;
+        rgba[p] = x * 50;
+        rgba[p + 1] = y * 80;
+        rgba[p + 2] = (x + y) * 30;
+        rgba[p + 3] = 255;
+      }
+    }
+    const bmp = encodeBmp24(rgba, w, h);
+    expect(bmp[0]).toBe(0x42);
+    expect(bmp[1]).toBe(0x4d);
+    expect(bmp.byteLength).toBe(54 + 16 * h);
+
+    const decoded = decodeBmp(
+      (bmp.buffer as ArrayBuffer).slice(bmp.byteOffset, bmp.byteOffset + bmp.byteLength),
+    );
+    expect(decoded.width).toBe(w);
+    expect(decoded.height).toBe(h);
+    expect(Array.from(decoded.rgba)).toEqual(Array.from(rgba));
+  });
+
+  it('encodes valid baseline uncompressed 24-bit RGB TIFF 6.0', () => {
+    const w = 3;
+    const h = 2;
+    const rgba = new Uint8ClampedArray([
+      255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,
+      10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255,
+    ]);
+    const tiff = encodeTiff24(rgba, w, h);
+    const dv = new DataView(tiff.buffer, tiff.byteOffset, tiff.byteLength);
+    // Little-endian 'II', magic 42, IFD at 8
+    expect(tiff[0]).toBe(0x49);
+    expect(tiff[1]).toBe(0x49);
+    expect(dv.getUint16(2, true)).toBe(42);
+    expect(dv.getUint32(4, true)).toBe(8);
+    expect(dv.getUint16(8, true)).toBe(12); // 12 IFD entries
+    // First two tags: ImageWidth = 3, ImageLength = 2
+    expect(dv.getUint16(10, true)).toBe(256);
+    expect(dv.getUint32(18, true)).toBe(w);
+    expect(dv.getUint16(22, true)).toBe(257);
+    expect(dv.getUint32(30, true)).toBe(h);
+    // Pixel data starts at offset 182: first pixel RGB(255, 0, 0), last pixel RGB(70, 80, 90)
+    expect(tiff[182]).toBe(255);
+    expect(tiff[183]).toBe(0);
+    expect(tiff[184]).toBe(0);
+    expect(tiff[182 + (w * h - 1) * 3]).toBe(70);
+    expect(tiff[182 + (w * h - 1) * 3 + 1]).toBe(80);
+    expect(tiff[182 + (w * h - 1) * 3 + 2]).toBe(90);
+  });
+
+  it('builds standalone light and dark spectrum SVGs honoring visibility toggles', () => {
+    const base = {
+      width: 920,
+      height: 520,
+      padL: 66,
+      padR: 24,
+      padT: 20,
+      padB: 46,
+      xMin: -10,
+      xMax: 10,
+      yLo: 0,
+      yHi: 500,
+      xAxisMode: 'ghz' as const,
+      showRaw: true,
+      showFit: true,
+      rawPath: 'M 100 200 L 200 100',
+      antiStokesPath: 'M 110 210 L 150 120',
+      stokesPath: 'M 500 210 L 540 120',
+      rayleighX: 480,
+      antiCenterX: 300,
+      stokesCenterX: 660,
+      title: 'Slice <A & B>',
+    };
+    const lightSvg = buildSpectrumExportSvg({ ...base, theme: 'light' });
+    expect(lightSvg).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(lightSvg).toContain('fill="#ffffff"');
+    expect(lightSvg).toContain('Slice &lt;A &amp; B&gt;');
+    expect(lightSvg).toContain(base.rawPath);
+    expect(lightSvg).toContain(base.antiStokesPath);
+    expect(lightSvg).toContain(base.stokesPath);
+
+    const darkRawOnly = buildSpectrumExportSvg({
+      ...base,
+      theme: 'dark',
+      showFit: false,
+      showFwhm: true,
+      antiFwhmLine: { x1: 260, x2: 340, y: 260 },
+      stokesFwhmLine: { x1: 620, x2: 700, y: 260 },
+    });
+    expect(darkRawOnly).toContain('fill="#080d17"');
+    expect(darkRawOnly).toContain(base.rawPath);
+    expect(darkRawOnly).not.toContain(base.antiStokesPath);
+    expect(darkRawOnly).not.toContain('Anti-Stokes fit');
+    expect(darkRawOnly).toContain('stroke-dasharray="2 3"');
+  });
+
+  it('generates data-anchored nice ticks (0 GHz / 660 nm) and finely resamples Lorentzian peaks across zoomed ranges', () => {
+    const ghzTicks = generateNiceTicks(-11, 11, 6, 0);
+    expect(ghzTicks.values).toContain(0);
+    expect(ghzTicks.values.length).toBeGreaterThanOrEqual(4);
+
+    const nmTicks = generateNiceTicks(659.98, 660.02, 6, 660);
+    expect(nmTicks.values.some((v) => Math.abs(v - 660) < 1e-9)).toBe(true);
+
+    const peak = {
+      centerGHz: 6.2,
+      centerNm: 660.009,
+      fwhmGHz: 0.6,
+      amplitude: 200,
+      baseline: 10,
+      r2: 0.99,
+      valid: true,
+    };
+    const sampled = sampleLorentzianPoints(peak, 'stokes', 'ghz', 660, 5.8, 6.6, -12, 12, 480);
+    expect(sampled.xs.length).toBe(480);
+    // All samples stay focused tightly around zoomed window [5.8..6.6] (+25% pan margin)
+    expect(sampled.xs[0]!).toBeGreaterThanOrEqual(5.59);
+    expect(sampled.xs[sampled.xs.length - 1]!).toBeLessThanOrEqual(6.81);
+    // Peak maximum near centerGHz = 6.2 is ~baseline + amplitude = 210
+    const maxY = Math.max(...Array.from(sampled.ys));
+    expect(maxY).toBeCloseTo(210, 0);
   });
 });

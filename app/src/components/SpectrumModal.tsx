@@ -1,15 +1,26 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  buildSpectrumExportSvg,
+  type FwhmLineCoords,
+  type SpectrumExportFormat,
+  type SpectrumExportTheme,
+} from '../core/imageEncoders';
+import {
   computeAxisDragZoomRange,
   computePlotSvgTransform,
   fitBrillouinDoublet,
+  generateNiceTicks,
   parseSpectrumCsv,
+  sampleLorentzianPoints,
+  shiftGHzToWavelength,
+  type LorentzianPeakFit,
   type RawSpectrum,
   type SpectrumZoomRange,
 } from '../core/spectrum';
 import type { RegionName } from '../core/types';
+import { exportSpectrumGraphic } from '../utils/canvasExports';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
-import { IconMarqueeZoom, IconReset, IconXRangeZoom } from './Icons';
+import { IconDownload, IconReset } from './Icons';
 
 export interface SpectrumPointContext {
   sliceId: string;
@@ -47,6 +58,7 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
   const [xAxisMode, setXAxisMode] = useState<'ghz' | 'nm'>('ghz');
   const [showRaw, setShowRaw] = useState(true);
   const [showFit, setShowFit] = useState(true);
+  const [showFwhm, setShowFwhm] = useState(false);
   const [zoomToBrillouinY, setZoomToBrillouinY] = useState(true);
 
   // Modal resize & fullscreen state
@@ -55,41 +67,69 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
   const [isResizingModal, setIsResizingModal] = useState(false);
   const shellRef = useRef<HTMLDivElement | null>(null);
 
-  // Spectrum zoom & context menu state
-  const [zoomMode, setZoomMode] = useState<'marquee' | 'xrange'>('marquee');
+  // Spectrum zoom, pan, export & context menu state
   const [zoomRange, setZoomRange] = useState<SpectrumZoomRange | null>(null);
-  const [dragBox, setDragBox] = useState<{
-    x0: number;
-    y0: number;
-    x1: number;
-    y1: number;
-  } | null>(null);
   const [hoveredAxis, setHoveredAxis] = useState<'x' | 'y' | null>(null);
-  const [activeAxisDrag, setActiveAxisDrag] = useState<{ axis: 'x' | 'y'; pan: boolean } | null>(
-    null,
-  );
+  const [activeInteraction, setActiveInteraction] = useState<
+    { kind: 'axis'; axis: 'x' | 'y'; pan: boolean } | { kind: 'pan' } | null
+  >(null);
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportFormat, setExportFormat] = useState<SpectrumExportFormat>('png');
+  const [exportTheme, setExportTheme] = useState<SpectrumExportTheme>('light');
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
     items: ContextMenuItem[];
   } | null>(null);
+  const TICK_POOL_SIZE = 20;
   const svgRef = useRef<SVGSVGElement | null>(null);
   const curvesGroupRef = useRef<SVGGElement | null>(null);
   const markersGroupRef = useRef<SVGGElement | null>(null);
-  const xTickRefs = useRef<(SVGTextElement | null)[]>([]);
-  const yTickRefs = useRef<(SVGTextElement | null)[]>([]);
-  const axisDragRef = useRef<{
-    axis: 'x' | 'y';
-    pan: boolean;
-    startSvgX: number;
-    startSvgY: number;
-    anchorFrac: number;
+  const xTickGroupRefs = useRef<(SVGGElement | null)[]>([]);
+  const xTickLineRefs = useRef<(SVGLineElement | null)[]>([]);
+  const xTickTextRefs = useRef<(SVGTextElement | null)[]>([]);
+  const yTickGroupRefs = useRef<(SVGGElement | null)[]>([]);
+  const yTickLineRefs = useRef<(SVGLineElement | null)[]>([]);
+  const yTickTextRefs = useRef<(SVGTextElement | null)[]>([]);
+  const crosshairGroupRef = useRef<SVGGElement | null>(null);
+  const crosshairVRef = useRef<SVGLineElement | null>(null);
+  const crosshairHRef = useRef<SVGLineElement | null>(null);
+  const crosshairBgRef = useRef<SVGRectElement | null>(null);
+  const crosshairTextRef = useRef<SVGTextElement | null>(null);
+  const lastPointerSvgRef = useRef<{ x: number; y: number } | null>(null);
+  const dragInteractionRef = useRef<
+    | {
+        kind: 'axis';
+        axis: 'x' | 'y';
+        pan: boolean;
+        startSvgX: number;
+        startSvgY: number;
+        anchorFrac: number;
+        baseRange: SpectrumZoomRange;
+        startRange: SpectrumZoomRange;
+        liveRange: SpectrumZoomRange;
+        minSpan: number;
+        maxSpan: number;
+        moved: boolean;
+      }
+    | {
+        kind: 'pan';
+        startSvgX: number;
+        startSvgY: number;
+        baseRange: SpectrumZoomRange;
+        startRange: SpectrumZoomRange;
+        liveRange: SpectrumZoomRange;
+        moved: boolean;
+      }
+    | null
+  >(null);
+  const liveWheelRef = useRef<{
     baseRange: SpectrumZoomRange;
     liveRange: SpectrumZoomRange;
-    minSpan: number;
-    maxSpan: number;
-    moved: boolean;
   } | null>(null);
+  const wheelCommitTimerRef = useRef<number | null>(null);
   const axisRafRef = useRef<number | null>(null);
 
   // Reset zoom when switching X-axis units (GHz vs nm)
@@ -115,7 +155,7 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
     };
   }, [point.file]);
 
-  // Keyboard navigation: Esc closes context menu first, then modal; arrow keys step to neighboring cells
+  // Keyboard navigation: Esc closes export modal / context menu first, then modal; arrow keys step cells
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -123,12 +163,19 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (ctxMenu) {
+        if (showExportModal) {
+          setShowExportModal(false);
+        } else if (ctxMenu) {
           setCtxMenu(null);
         } else {
           onClose();
         }
-      } else if (e.key === 'ArrowLeft' && canStep.left) {
+        return;
+      }
+
+      if (showExportModal) return;
+
+      if (e.key === 'ArrowLeft' && canStep.left) {
         e.preventDefault();
         onStep(-1, 0);
       } else if (e.key === 'ArrowRight' && canStep.right) {
@@ -144,7 +191,7 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, onStep, canStep, ctxMenu]);
+  }, [onClose, onStep, canStep, ctxMenu, showExportModal]);
 
   const fit = useMemo(() => {
     if (!rawSpectrum || rawSpectrum.wavelengthNm.length === 0) return null;
@@ -215,11 +262,67 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
       return d;
     };
 
+    const buildFwhmLine = (peak: LorentzianPeakFit): FwhmLineCoords | null => {
+      if (!peak.valid || !(peak.fwhmGHz > 0)) return null;
+      const halfGHz = peak.fwhmGHz / 2;
+      const xLeftVal =
+        xAxisMode === 'ghz'
+          ? peak.centerGHz - halfGHz
+          : shiftGHzToWavelength(peak.centerGHz - halfGHz, fit.rayleighNm);
+      const xRightVal =
+        xAxisMode === 'ghz'
+          ? peak.centerGHz + halfGHz
+          : shiftGHzToWavelength(peak.centerGHz + halfGHz, fit.rayleighNm);
+      const yHalfVal = peak.baseline + peak.amplitude / 2;
+      return {
+        x1: xPx(xLeftVal),
+        x2: xPx(xRightVal),
+        y: yPx(yHalfVal),
+      };
+    };
+
+    const buildSampledPath = (pts: { xs: Float64Array; ys: Float64Array }) => {
+      if (pts.xs.length < 2) return '';
+      let d = '';
+      for (let i = 0; i < pts.xs.length; i++) {
+        const px = xPx(pts.xs[i]!).toFixed(1);
+        const py = yPx(pts.ys[i]!).toFixed(1);
+        d += `${i === 0 ? 'M' : 'L'} ${px} ${py} `;
+      }
+      return d;
+    };
+
+    const antiPts = sampleLorentzianPoints(
+      fit.antiStokes,
+      'antiStokes',
+      xAxisMode,
+      fit.rayleighNm,
+      viewXMin,
+      viewXMax,
+      xMin,
+      xMax,
+      480,
+    );
+    const stokesPts = sampleLorentzianPoints(
+      fit.stokes,
+      'stokes',
+      xAxisMode,
+      fit.rayleighNm,
+      viewXMin,
+      viewXMax,
+      xMin,
+      xMax,
+      480,
+    );
+
+    const xAnchor = xAxisMode === 'ghz' ? 0 : Math.round(fit.rayleighNm);
+
     return {
       xs,
       ys,
       baseXSpan: Math.max(1e-9, xMax - xMin),
       baseYSpan: Math.max(10, yMaxAll - Math.min(0, yMin)),
+      xAnchor,
       xMin: viewXMin,
       xMax: viewXMax,
       yLo: viewYLo,
@@ -227,10 +330,10 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
       xPx,
       yPx,
       rawPath: buildPath(ys),
-      antiStokesPath: fit.antiStokes.valid
-        ? buildPath(fit.antiStokesCurve, (s) => s <= -1.6)
-        : '',
-      stokesPath: fit.stokes.valid ? buildPath(fit.stokesCurve, (s) => s >= 1.6) : '',
+      antiStokesPath: buildSampledPath(antiPts),
+      stokesPath: buildSampledPath(stokesPts),
+      antiFwhmLine: buildFwhmLine(fit.antiStokes),
+      stokesFwhmLine: buildFwhmLine(fit.stokes),
       rayleighX: xPx(xAxisMode === 'ghz' ? 0 : fit.rayleighNm),
       antiCenterX: fit.antiStokes.valid
         ? xPx(xAxisMode === 'ghz' ? fit.antiStokes.centerGHz : fit.antiStokes.centerNm)
@@ -241,10 +344,133 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
     };
   }, [rawSpectrum, fit, xAxisMode, zoomToBrillouinY, zoomRange]);
 
-  // Clear temporary realtime SVG transform on the exact paint frame new paths commit
+  const plotRef = useRef(plot);
+  plotRef.current = plot;
+  const xAxisModeRef = useRef(xAxisMode);
+  xAxisModeRef.current = xAxisMode;
+
+  const updateGridAndTicksDom = (live: SpectrumZoomRange, xAnchor: number) => {
+    const xTicks = generateNiceTicks(live.x0, live.x1, 6, xAnchor);
+    const xSpan = Math.max(1e-9, live.x1 - live.x0);
+    for (let i = 0; i < TICK_POOL_SIZE; i++) {
+      const grp = xTickGroupRefs.current[i];
+      if (!grp) continue;
+      if (i < xTicks.values.length) {
+        const val = xTicks.values[i]!;
+        const x = padL + ((val - live.x0) / xSpan) * pw;
+        const xStr = x.toFixed(2);
+        grp.style.display = '';
+        const line = xTickLineRefs.current[i];
+        if (line) {
+          line.setAttribute('x1', xStr);
+          line.setAttribute('x2', xStr);
+        }
+        const txt = xTickTextRefs.current[i];
+        if (txt) {
+          txt.setAttribute('x', xStr);
+          txt.textContent = val.toFixed(xTicks.decimals);
+        }
+      } else {
+        grp.style.display = 'none';
+      }
+    }
+
+    const yTicks = generateNiceTicks(live.y0, live.y1, 5, 0);
+    const ySpan = Math.max(1e-9, live.y1 - live.y0);
+    for (let i = 0; i < TICK_POOL_SIZE; i++) {
+      const grp = yTickGroupRefs.current[i];
+      if (!grp) continue;
+      if (i < yTicks.values.length) {
+        const val = yTicks.values[i]!;
+        const y = padT + ((live.y1 - val) / ySpan) * ph;
+        const yStr = y.toFixed(2);
+        grp.style.display = '';
+        const line = yTickLineRefs.current[i];
+        if (line) {
+          line.setAttribute('y1', yStr);
+          line.setAttribute('y2', yStr);
+        }
+        const txt = yTickTextRefs.current[i];
+        if (txt) {
+          txt.setAttribute('y', (y + 3).toFixed(2));
+          txt.textContent = val.toFixed(yTicks.decimals);
+        }
+      } else {
+        grp.style.display = 'none';
+      }
+    }
+  };
+
+  const hideCrosshairDom = () => {
+    if (crosshairGroupRef.current) {
+      crosshairGroupRef.current.style.display = 'none';
+    }
+  };
+
+  const updateCrosshairDom = (sx: number, sy: number, rangeOverride?: SpectrumZoomRange) => {
+    const grp = crosshairGroupRef.current;
+    const curPlot = plotRef.current;
+    if (!grp || !curPlot || dragInteractionRef.current) {
+      hideCrosshairDom();
+      return;
+    }
+    if (sx < padL || sx > w - padR || sy < padT || sy > h - padB) {
+      hideCrosshairDom();
+      return;
+    }
+
+    const activeRange: SpectrumZoomRange = rangeOverride ??
+      liveWheelRef.current?.liveRange ?? {
+        x0: curPlot.xMin,
+        x1: curPlot.xMax,
+        y0: curPlot.yLo,
+        y1: curPlot.yHi,
+      };
+
+    const dataX = activeRange.x0 + ((sx - padL) / pw) * (activeRange.x1 - activeRange.x0);
+    const dataY = activeRange.y1 - ((sy - padT) / ph) * (activeRange.y1 - activeRange.y0);
+
+    const sxStr = sx.toFixed(1);
+    const syStr = sy.toFixed(1);
+    if (crosshairVRef.current) {
+      crosshairVRef.current.setAttribute('x1', sxStr);
+      crosshairVRef.current.setAttribute('x2', sxStr);
+    }
+    if (crosshairHRef.current) {
+      crosshairHRef.current.setAttribute('y1', syStr);
+      crosshairHRef.current.setAttribute('y2', syStr);
+    }
+    grp.style.display = '';
+
+    const txt = crosshairTextRef.current;
+    if (txt) {
+      const label =
+        xAxisModeRef.current === 'ghz'
+          ? `Shift: ${dataX >= 0 ? '+' : ''}${dataX.toFixed(3)} GHz  |  Int: ${dataY.toFixed(1)} a.u.`
+          : `λ: ${dataX.toFixed(5)} nm  |  Int: ${dataY.toFixed(1)} a.u.`;
+      txt.textContent = label;
+      if (crosshairBgRef.current) {
+        const textLen = txt.getComputedTextLength?.() ?? label.length * 6.6;
+        crosshairBgRef.current.setAttribute('width', (textLen + 16).toFixed(1));
+      }
+    }
+  };
+
+  // Clear temporary realtime SVG transform & sync dynamic grid/ticks on the exact paint frame new paths commit
   useLayoutEffect(() => {
     curvesGroupRef.current?.removeAttribute('transform');
     markersGroupRef.current?.removeAttribute('transform');
+    liveWheelRef.current = null;
+    if (plot) {
+      updateGridAndTicksDom(
+        { x0: plot.xMin, x1: plot.xMax, y0: plot.yLo, y1: plot.yHi },
+        plot.xAnchor,
+      );
+      if (lastPointerSvgRef.current) {
+        updateCrosshairDom(lastPointerSvgRef.current.x, lastPointerSvgRef.current.y);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plot]);
 
   useEffect(() => {
@@ -252,6 +478,10 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
       if (axisRafRef.current !== null) {
         window.cancelAnimationFrame(axisRafRef.current);
         axisRafRef.current = null;
+      }
+      if (wheelCommitTimerRef.current !== null) {
+        window.clearTimeout(wheelCommitTimerRef.current);
+        wheelCommitTimerRef.current = null;
       }
     };
   }, []);
@@ -271,14 +501,6 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
     return {
       x: ((clientX - rect.left) / Math.max(1, rect.width)) * w,
       y: ((clientY - rect.top) / Math.max(1, rect.height)) * h,
-    };
-  };
-
-  const clientToSvg = (clientX: number, clientY: number) => {
-    const raw = clientToSvgRaw(clientX, clientY);
-    return {
-      x: Math.max(padL, Math.min(w - padR, raw.x)),
-      y: Math.max(padT, Math.min(h - padB, raw.y)),
     };
   };
 
@@ -308,94 +530,209 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
         `translate(${tx.toFixed(3)} 0) scale(${sx.toFixed(6)} 1)`,
       );
     }
-    // Update axis tick labels live in DOM (zero React re-renders)
-    const xDecimals = xAxisMode === 'ghz' ? 2 : 4;
-    const xFracs = [0, 0.2, 0.4, 0.6, 0.8, 1];
-    for (let i = 0; i < xFracs.length; i++) {
-      const el = xTickRefs.current[i];
-      if (el) {
-        const val = live.x0 + xFracs[i]! * (live.x1 - live.x0);
-        el.textContent = val.toFixed(xDecimals);
-      }
-    }
-    const yFracs = [0, 0.25, 0.5, 0.75, 1];
-    for (let i = 0; i < yFracs.length; i++) {
-      const el = yTickRefs.current[i];
-      if (el) {
-        const val = live.y1 - yFracs[i]! * (live.y1 - live.y0);
-        el.textContent = val.toFixed(0);
-      }
+    // Slide data-anchored grid lines and tick labels smoothly with the spectrum
+    const xAnchor = plotRef.current?.xAnchor ?? 0;
+    updateGridAndTicksDom(live, xAnchor);
+    if (lastPointerSvgRef.current && !dragInteractionRef.current) {
+      updateCrosshairDom(lastPointerSvgRef.current.x, lastPointerSvgRef.current.y, live);
     }
   };
 
-  const handlePlotPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (e.button !== 0 || !plot) return;
-    const raw = clientToSvgRaw(e.clientX, e.clientY);
-    const axis = detectAxisZone(raw.x, raw.y);
+  // Non-passive mouse-wheel zoom on spectrum SVG (plot = X+Y zoom at cursor; axis strip = that axis only)
+  const hasPlot = Boolean(plot);
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || !hasPlot) return;
 
-    if (axis) {
+    const onWheel = (e: WheelEvent) => {
+      const curPlot = plotRef.current;
+      if (!curPlot || e.deltaY === 0) return;
       e.preventDefault();
-      e.currentTarget.setPointerCapture(e.pointerId);
-      const baseRange: SpectrumZoomRange = {
-        x0: plot.xMin,
-        x1: plot.xMax,
-        y0: plot.yLo,
-        y1: plot.yHi,
-      };
-      const anchorFrac =
-        axis === 'x'
-          ? Math.max(0, Math.min(1, (raw.x - padL) / pw))
-          : Math.max(0, Math.min(1, (raw.y - padT) / ph));
-      const minSpan =
-        axis === 'x' ? plot.baseXSpan * 1e-4 : Math.max(1e-2, plot.baseYSpan * 1e-4);
-      const maxSpan =
-        axis === 'x' ? plot.baseXSpan * 20 : Math.max(200, plot.baseYSpan * 20);
-      axisDragRef.current = {
-        axis,
-        pan: e.shiftKey,
-        startSvgX: raw.x,
-        startSvgY: raw.y,
-        anchorFrac,
-        baseRange,
-        liveRange: baseRange,
-        minSpan,
-        maxSpan,
-        moved: false,
-      };
-      setActiveAxisDrag({ axis, pan: e.shiftKey });
-      return;
-    }
 
-    // Only start marquee / X-range zoom when pointer is inside the plot area
-    if (raw.x < padL || raw.x > w - padR || raw.y < padT || raw.y > h - padB) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const pt = clientToSvg(e.clientX, e.clientY);
-    setDragBox({ x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y });
-  };
+      // If a drag is in progress, ignore wheel
+      if (dragInteractionRef.current) return;
 
-  const handlePlotPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    const axisDrag = axisDragRef.current;
-    if (axisDrag) {
+      const baseRange: SpectrumZoomRange = liveWheelRef.current?.baseRange ?? {
+        x0: curPlot.xMin,
+        x1: curPlot.xMax,
+        y0: curPlot.yLo,
+        y1: curPlot.yHi,
+      };
+      const currentRange: SpectrumZoomRange = liveWheelRef.current?.liveRange ?? baseRange;
+
       const raw = clientToSvgRaw(e.clientX, e.clientY);
-      const deltaPx =
-        axisDrag.axis === 'x' ? raw.x - axisDrag.startSvgX : raw.y - axisDrag.startSvgY;
-      if (Math.abs(deltaPx) > 1.5) axisDrag.moved = true;
-      axisDrag.liveRange = computeAxisDragZoomRange(
-        axisDrag.baseRange,
-        axisDrag.axis,
-        deltaPx,
-        axisDrag.anchorFrac,
-        {
-          pan: axisDrag.pan,
-          axisLengthPx: axisDrag.axis === 'x' ? pw : ph,
-          minSpan: axisDrag.minSpan,
-          maxSpan: axisDrag.maxSpan,
-        },
-      );
+      const axis = detectAxisZone(raw.x, raw.y);
+      const factor = e.deltaY < 0 ? 1 / 1.18 : 1.18;
+
+      const minSpanX = curPlot.baseXSpan * 1e-4;
+      const maxSpanX = curPlot.baseXSpan * 20;
+      const minSpanY = Math.max(1e-2, curPlot.baseYSpan * 1e-4);
+      const maxSpanY = Math.max(200, curPlot.baseYSpan * 20);
+
+      let nextX0 = currentRange.x0;
+      let nextX1 = currentRange.x1;
+      let nextY0 = currentRange.y0;
+      let nextY1 = currentRange.y1;
+
+      if (axis === 'x' || axis === null) {
+        const fracX = Math.max(0, Math.min(1, (raw.x - padL) / pw));
+        const spanX = Math.max(1e-9, currentRange.x1 - currentRange.x0);
+        const newSpanX = Math.max(minSpanX, Math.min(maxSpanX, spanX * factor));
+        const anchorX = currentRange.x0 + fracX * spanX;
+        nextX0 = anchorX - fracX * newSpanX;
+        nextX1 = anchorX + (1 - fracX) * newSpanX;
+      }
+
+      if (axis === 'y' || axis === null) {
+        const fracY = Math.max(0, Math.min(1, (raw.y - padT) / ph));
+        const spanY = Math.max(1e-9, currentRange.y1 - currentRange.y0);
+        const newSpanY = Math.max(minSpanY, Math.min(maxSpanY, spanY * factor));
+        const anchorY = currentRange.y1 - fracY * spanY;
+        nextY1 = anchorY + fracY * newSpanY;
+        nextY0 = anchorY - (1 - fracY) * newSpanY;
+      }
+
+      const nextRange: SpectrumZoomRange = {
+        x0: nextX0,
+        x1: nextX1,
+        y0: nextY0,
+        y1: nextY1,
+      };
+      liveWheelRef.current = { baseRange, liveRange: nextRange };
+
       if (axisRafRef.current === null) {
         axisRafRef.current = window.requestAnimationFrame(() => {
           axisRafRef.current = null;
-          const cur = axisDragRef.current;
+          const lw = liveWheelRef.current;
+          if (lw) applyLiveAxisTransform(lw.baseRange, lw.liveRange);
+        });
+      }
+
+      if (wheelCommitTimerRef.current !== null) {
+        window.clearTimeout(wheelCommitTimerRef.current);
+      }
+      wheelCommitTimerRef.current = window.setTimeout(() => {
+        wheelCommitTimerRef.current = null;
+        const lw = liveWheelRef.current;
+        if (lw) {
+          setZoomRange(lw.liveRange);
+        }
+      }, 140);
+    };
+
+    svg.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      svg.removeEventListener('wheel', onWheel);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasPlot]);
+
+  const handlePlotPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!plot) return;
+
+    // Cancel pending debounced wheel commit and inherit its live range seamlessly
+    if (wheelCommitTimerRef.current !== null) {
+      window.clearTimeout(wheelCommitTimerRef.current);
+      wheelCommitTimerRef.current = null;
+    }
+    const baseRange: SpectrumZoomRange = liveWheelRef.current?.baseRange ?? {
+      x0: plot.xMin,
+      x1: plot.xMax,
+      y0: plot.yLo,
+      y1: plot.yHi,
+    };
+    const startRange: SpectrumZoomRange = liveWheelRef.current?.liveRange ?? baseRange;
+    const raw = clientToSvgRaw(e.clientX, e.clientY);
+
+    // Middle mouse button drags (pans) the spectrum smoothly in X & Y
+    if (e.button === 1) {
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      hideCrosshairDom();
+      dragInteractionRef.current = {
+        kind: 'pan',
+        startSvgX: raw.x,
+        startSvgY: raw.y,
+        baseRange,
+        startRange,
+        liveRange: startRange,
+        moved: false,
+      };
+      setActiveInteraction({ kind: 'pan' });
+      return;
+    }
+
+    if (e.button !== 0) return;
+    const axis = detectAxisZone(raw.x, raw.y);
+    if (!axis) return;
+
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    hideCrosshairDom();
+    const anchorFrac =
+      axis === 'x'
+        ? Math.max(0, Math.min(1, (raw.x - padL) / pw))
+        : Math.max(0, Math.min(1, (raw.y - padT) / ph));
+    const minSpan =
+      axis === 'x' ? plot.baseXSpan * 1e-4 : Math.max(1e-2, plot.baseYSpan * 1e-4);
+    const maxSpan =
+      axis === 'x' ? plot.baseXSpan * 20 : Math.max(200, plot.baseYSpan * 20);
+    dragInteractionRef.current = {
+      kind: 'axis',
+      axis,
+      pan: e.shiftKey,
+      startSvgX: raw.x,
+      startSvgY: raw.y,
+      anchorFrac,
+      baseRange,
+      startRange,
+      liveRange: startRange,
+      minSpan,
+      maxSpan,
+      moved: false,
+    };
+    setActiveInteraction({ kind: 'axis', axis, pan: e.shiftKey });
+  };
+
+  const handlePlotPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const drag = dragInteractionRef.current;
+    if (drag) {
+      const raw = clientToSvgRaw(e.clientX, e.clientY);
+      if (drag.kind === 'pan') {
+        const dx = raw.x - drag.startSvgX;
+        const dy = raw.y - drag.startSvgY;
+        if (Math.abs(dx) > 1.5 || Math.abs(dy) > 1.5) drag.moved = true;
+        const spanX = Math.max(1e-9, drag.startRange.x1 - drag.startRange.x0);
+        const spanY = Math.max(1e-9, drag.startRange.y1 - drag.startRange.y0);
+        const shiftX = -(dx / pw) * spanX;
+        const shiftY = (dy / ph) * spanY;
+        drag.liveRange = {
+          x0: drag.startRange.x0 + shiftX,
+          x1: drag.startRange.x1 + shiftX,
+          y0: drag.startRange.y0 + shiftY,
+          y1: drag.startRange.y1 + shiftY,
+        };
+      } else {
+        const deltaPx = drag.axis === 'x' ? raw.x - drag.startSvgX : raw.y - drag.startSvgY;
+        if (Math.abs(deltaPx) > 1.5) drag.moved = true;
+        drag.liveRange = computeAxisDragZoomRange(
+          drag.startRange,
+          drag.axis,
+          deltaPx,
+          drag.anchorFrac,
+          {
+            pan: drag.pan,
+            axisLengthPx: drag.axis === 'x' ? pw : ph,
+            minSpan: drag.minSpan,
+            maxSpan: drag.maxSpan,
+          },
+        );
+      }
+
+      if (axisRafRef.current === null) {
+        axisRafRef.current = window.requestAnimationFrame(() => {
+          axisRafRef.current = null;
+          const cur = dragInteractionRef.current;
           if (cur) {
             applyLiveAxisTransform(cur.baseRange, cur.liveRange);
           }
@@ -404,74 +741,107 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
       return;
     }
 
-    if (dragBox) {
-      const pt = clientToSvg(e.clientX, e.clientY);
-      setDragBox((prev) => (prev ? { ...prev, x1: pt.x, y1: pt.y } : null));
-      return;
-    }
-
     const raw = clientToSvgRaw(e.clientX, e.clientY);
+    lastPointerSvgRef.current = raw;
     const nextAxis = detectAxisZone(raw.x, raw.y);
     setHoveredAxis((prev) => (prev === nextAxis ? prev : nextAxis));
+    if (nextAxis) {
+      hideCrosshairDom();
+    } else {
+      updateCrosshairDom(raw.x, raw.y);
+    }
   };
 
   const handlePlotPointerUp = () => {
-    const axisDrag = axisDragRef.current;
-    if (axisDrag) {
-      axisDragRef.current = null;
-      if (axisRafRef.current !== null) {
-        window.cancelAnimationFrame(axisRafRef.current);
-        axisRafRef.current = null;
-      }
-      setActiveAxisDrag(null);
-      if (axisDrag.moved) {
-        // Commit crisp recalculated SVG paths at full precision on release
-        setZoomRange(axisDrag.liveRange);
-      } else {
-        curvesGroupRef.current?.removeAttribute('transform');
-        markersGroupRef.current?.removeAttribute('transform');
-      }
-      return;
+    const drag = dragInteractionRef.current;
+    if (!drag) return;
+    dragInteractionRef.current = null;
+    if (axisRafRef.current !== null) {
+      window.cancelAnimationFrame(axisRafRef.current);
+      axisRafRef.current = null;
     }
-
-    if (!dragBox || !plot) {
-      setDragBox(null);
-      return;
-    }
-    const px0 = Math.min(dragBox.x0, dragBox.x1);
-    const px1 = Math.max(dragBox.x0, dragBox.x1);
-    const py0 = Math.min(dragBox.y0, dragBox.y1);
-    const py1 = Math.max(dragBox.y0, dragBox.y1);
-    setDragBox(null);
-
-    if (px1 - px0 < 6) return;
-
-    const dataX0 = plot.xMin + ((px0 - padL) / pw) * (plot.xMax - plot.xMin);
-    const dataX1 = plot.xMin + ((px1 - padL) / pw) * (plot.xMax - plot.xMin);
-
-    if (zoomMode === 'marquee') {
-      if (py1 - py0 < 6) return;
-      const dataYHi = plot.yHi - ((py0 - padT) / ph) * (plot.yHi - plot.yLo);
-      const dataYLo = plot.yHi - ((py1 - padT) / ph) * (plot.yHi - plot.yLo);
-      setZoomRange({ x0: dataX0, x1: dataX1, y0: dataYLo, y1: dataYHi });
+    setActiveInteraction(null);
+    if (drag.moved || liveWheelRef.current) {
+      // Commit crisp recalculated SVG paths at full precision on release
+      setZoomRange(drag.liveRange);
     } else {
-      // Vertical-band X-range zoom: auto-fit Y to data inside [dataX0, dataX1]
-      let loY = Number.POSITIVE_INFINITY;
-      let hiY = Number.NEGATIVE_INFINITY;
-      for (let i = 0; i < plot.xs.length; i++) {
-        const xv = plot.xs[i]!;
-        if (xv >= dataX0 && xv <= dataX1) {
-          const yv = plot.ys[i]!;
-          if (yv < loY) loY = yv;
-          if (yv > hiY) hiY = yv;
-        }
+      curvesGroupRef.current?.removeAttribute('transform');
+      markersGroupRef.current?.removeAttribute('transform');
+    }
+  };
+
+  const openExportModal = () => {
+    if (wheelCommitTimerRef.current !== null) {
+      window.clearTimeout(wheelCommitTimerRef.current);
+      wheelCommitTimerRef.current = null;
+      if (liveWheelRef.current) {
+        setZoomRange(liveWheelRef.current.liveRange);
       }
-      if (Number.isFinite(loY) && Number.isFinite(hiY)) {
-        const pad = Math.max(5, (hiY - loY) * 0.08);
-        setZoomRange({ x0: dataX0, x1: dataX1, y0: loY - pad, y1: hiY + pad });
-      } else {
-        setZoomRange({ x0: dataX0, x1: dataX1, y0: plot.yLo, y1: plot.yHi });
-      }
+    }
+    setExportError(null);
+    setShowExportModal(true);
+  };
+
+  const exportSvgMarkup = useMemo(() => {
+    if (!showExportModal || !plot) return '';
+    return buildSpectrumExportSvg({
+      width: w,
+      height: h,
+      padL,
+      padR,
+      padT,
+      padB,
+      xMin: plot.xMin,
+      xMax: plot.xMax,
+      yLo: plot.yLo,
+      yHi: plot.yHi,
+      xAnchor: plot.xAnchor,
+      xAxisMode,
+      showRaw,
+      showFit,
+      showFwhm,
+      rawPath: plot.rawPath,
+      antiStokesPath: plot.antiStokesPath,
+      stokesPath: plot.stokesPath,
+      antiFwhmLine: plot.antiFwhmLine,
+      stokesFwhmLine: plot.stokesFwhmLine,
+      rayleighX: plot.rayleighX,
+      antiCenterX: plot.antiCenterX,
+      stokesCenterX: plot.stokesCenterX,
+      theme: exportTheme,
+      title: `${point.sliceId} | Cell (${point.cellI}, ${point.cellJ}) | ID #${point.pointId}`,
+    });
+  }, [
+    showExportModal,
+    plot,
+    xAxisMode,
+    showRaw,
+    showFit,
+    showFwhm,
+    exportTheme,
+    point.sliceId,
+    point.cellI,
+    point.cellJ,
+    point.pointId,
+  ]);
+
+  const exportPreviewUrl = useMemo(() => {
+    if (!exportSvgMarkup) return '';
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(exportSvgMarkup)}`;
+  }, [exportSvgMarkup]);
+
+  const handleConfirmExport = async () => {
+    if (!exportSvgMarkup || isExporting) return;
+    setIsExporting(true);
+    setExportError(null);
+    try {
+      const baseName = `spectrum_${point.sliceId}_c${point.cellI}_${point.cellJ}_${exportTheme}`;
+      await exportSpectrumGraphic(exportSvgMarkup, w, h, exportFormat, baseName);
+      setShowExportModal(false);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsExporting(false);
     }
   };
 
@@ -626,27 +996,33 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                     background: '#080d17',
                     border: '1px solid var(--border)',
                     borderRadius: 6,
-                    cursor: activeAxisDrag
-                      ? activeAxisDrag.pan
+                    cursor: activeInteraction
+                      ? activeInteraction.kind === 'pan' || activeInteraction.pan
                         ? 'grabbing'
-                        : activeAxisDrag.axis === 'x'
+                        : activeInteraction.axis === 'x'
                           ? 'ew-resize'
                           : 'ns-resize'
                       : hoveredAxis === 'x'
                         ? 'ew-resize'
                         : hoveredAxis === 'y'
                           ? 'ns-resize'
-                          : zoomMode === 'marquee'
-                            ? 'crosshair'
-                            : 'ew-resize',
+                          : 'default',
                     userSelect: 'none',
+                  }}
+                  onMouseDown={(e) => {
+                    if (e.button === 1) e.preventDefault();
+                  }}
+                  onAuxClick={(e) => {
+                    if (e.button === 1) e.preventDefault();
                   }}
                   onPointerDown={handlePlotPointerDown}
                   onPointerMove={handlePlotPointerMove}
                   onPointerUp={handlePlotPointerUp}
                   onPointerCancel={handlePlotPointerUp}
                   onPointerLeave={() => {
-                    if (!axisDragRef.current) setHoveredAxis(null);
+                    lastPointerSvgRef.current = null;
+                    hideCrosshairDom();
+                    if (!dragInteractionRef.current) setHoveredAxis(null);
                   }}
                   onDoubleClick={() => setZoomRange(null)}
                   onContextMenu={(e) => {
@@ -659,15 +1035,6 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                           label: 'Reset zoom',
                           disabled: zoomRange === null,
                           onClick: () => setZoomRange(null),
-                        },
-                        {
-                          label: 'Marquee zoom (box)',
-                          dividerBefore: true,
-                          onClick: () => setZoomMode('marquee'),
-                        },
-                        {
-                          label: 'Vertical zoom (X range)',
-                          onClick: () => setZoomMode('xrange'),
                         },
                         {
                           label:
@@ -686,6 +1053,11 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                             setZoomToBrillouinY((v) => !v);
                           },
                         },
+                        {
+                          label: 'Export spectrum…',
+                          dividerBefore: true,
+                          onClick: openExportModal,
+                        },
                       ],
                     });
                   }}
@@ -697,7 +1069,8 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                   </defs>
 
                   {/* Interactive axis hover highlights */}
-                  {(hoveredAxis === 'y' || activeAxisDrag?.axis === 'y') && (
+                  {(hoveredAxis === 'y' ||
+                    (activeInteraction?.kind === 'axis' && activeInteraction.axis === 'y')) && (
                     <rect
                       x={2}
                       y={padT}
@@ -708,7 +1081,8 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                       pointerEvents="none"
                     />
                   )}
-                  {(hoveredAxis === 'x' || activeAxisDrag?.axis === 'x') && (
+                  {(hoveredAxis === 'x' ||
+                    (activeInteraction?.kind === 'axis' && activeInteraction.axis === 'x')) && (
                     <rect
                       x={padL}
                       y={h - padB}
@@ -720,58 +1094,78 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                     />
                   )}
 
-                  {/* Horizontal grid & Y ticks */}
-                  {[0, 0.25, 0.5, 0.75, 1].map((f, idx) => {
-                    const y = padT + f * ph;
-                    const val = plot.yHi - f * (plot.yHi - plot.yLo);
+                  {/* Dynamic data-anchored horizontal grid & Y ticks (slide with graph) */}
+                  {Array.from({ length: TICK_POOL_SIZE }, (_, idx) => {
+                    const yActive =
+                      hoveredAxis === 'y' ||
+                      (activeInteraction?.kind === 'axis' && activeInteraction.axis === 'y');
                     return (
-                      <g key={`y-${idx}`}>
-                        <line x1={padL} y1={y} x2={w - padR} y2={y} stroke="#1a2438" />
+                      <g
+                        key={`y-${idx}`}
+                        ref={(el) => {
+                          yTickGroupRefs.current[idx] = el;
+                        }}
+                        style={{ display: 'none' }}
+                      >
+                        <line
+                          ref={(el) => {
+                            yTickLineRefs.current[idx] = el;
+                          }}
+                          x1={padL}
+                          y1={padT}
+                          x2={w - padR}
+                          y2={padT}
+                          stroke="#1a2438"
+                        />
                         <text
                           ref={(el) => {
-                            yTickRefs.current[idx] = el;
+                            yTickTextRefs.current[idx] = el;
                           }}
                           x={padL - 8}
-                          y={y + 3}
+                          y={padT + 3}
                           textAnchor="end"
-                          fill={
-                            hoveredAxis === 'y' || activeAxisDrag?.axis === 'y'
-                              ? '#e0f2fe'
-                              : '#94a3b8'
-                          }
+                          fill={yActive ? '#e0f2fe' : '#94a3b8'}
                           fontSize={11}
                           className="mono"
-                        >
-                          {val.toFixed(0)}
-                        </text>
+                        />
                       </g>
                     );
                   })}
 
-                  {/* Vertical grid & X ticks */}
-                  {[0, 0.2, 0.4, 0.6, 0.8, 1].map((f, idx) => {
-                    const x = padL + f * pw;
-                    const val = plot.xMin + f * (plot.xMax - plot.xMin);
+                  {/* Dynamic data-anchored vertical grid & X ticks (0 GHz / 660 nm anchored to Rayleigh) */}
+                  {Array.from({ length: TICK_POOL_SIZE }, (_, idx) => {
+                    const xActive =
+                      hoveredAxis === 'x' ||
+                      (activeInteraction?.kind === 'axis' && activeInteraction.axis === 'x');
                     return (
-                      <g key={`x-${idx}`}>
-                        <line x1={x} y1={padT} x2={x} y2={h - padB} stroke="#1a2438" />
+                      <g
+                        key={`x-${idx}`}
+                        ref={(el) => {
+                          xTickGroupRefs.current[idx] = el;
+                        }}
+                        style={{ display: 'none' }}
+                      >
+                        <line
+                          ref={(el) => {
+                            xTickLineRefs.current[idx] = el;
+                          }}
+                          x1={padL}
+                          y1={padT}
+                          x2={padL}
+                          y2={h - padB}
+                          stroke="#1a2438"
+                        />
                         <text
                           ref={(el) => {
-                            xTickRefs.current[idx] = el;
+                            xTickTextRefs.current[idx] = el;
                           }}
-                          x={x}
+                          x={padL}
                           y={h - padB + 16}
                           textAnchor="middle"
-                          fill={
-                            hoveredAxis === 'x' || activeAxisDrag?.axis === 'x'
-                              ? '#e0f2fe'
-                              : '#94a3b8'
-                          }
+                          fill={xActive ? '#e0f2fe' : '#94a3b8'}
                           fontSize={11}
                           className="mono"
-                        >
-                          {val.toFixed(xAxisMode === 'ghz' ? 2 : 4)}
-                        </text>
+                        />
                       </g>
                     );
                   })}
@@ -783,9 +1177,17 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                     x2={padL}
                     y2={h - padB}
                     stroke={
-                      hoveredAxis === 'y' || activeAxisDrag?.axis === 'y' ? '#38bdf8' : '#475569'
+                      hoveredAxis === 'y' ||
+                      (activeInteraction?.kind === 'axis' && activeInteraction.axis === 'y')
+                        ? '#38bdf8'
+                        : '#475569'
                     }
-                    strokeWidth={hoveredAxis === 'y' || activeAxisDrag?.axis === 'y' ? 2 : 1}
+                    strokeWidth={
+                      hoveredAxis === 'y' ||
+                      (activeInteraction?.kind === 'axis' && activeInteraction.axis === 'y')
+                        ? 2
+                        : 1
+                    }
                   />
                   <line
                     x1={padL}
@@ -793,9 +1195,17 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                     x2={w - padR}
                     y2={h - padB}
                     stroke={
-                      hoveredAxis === 'x' || activeAxisDrag?.axis === 'x' ? '#38bdf8' : '#475569'
+                      hoveredAxis === 'x' ||
+                      (activeInteraction?.kind === 'axis' && activeInteraction.axis === 'x')
+                        ? '#38bdf8'
+                        : '#475569'
                     }
-                    strokeWidth={hoveredAxis === 'x' || activeAxisDrag?.axis === 'x' ? 2 : 1}
+                    strokeWidth={
+                      hoveredAxis === 'x' ||
+                      (activeInteraction?.kind === 'axis' && activeInteraction.axis === 'x')
+                        ? 2
+                        : 1
+                    }
                   />
 
                   {/* Axis titles */}
@@ -893,23 +1303,79 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                           vectorEffect="non-scaling-stroke"
                         />
                       )}
+
+                      {/* Horizontal dotted FWHM lines at half-maximum height */}
+                      {showFwhm && plot.antiFwhmLine && (
+                        <line
+                          x1={plot.antiFwhmLine.x1}
+                          y1={plot.antiFwhmLine.y}
+                          x2={plot.antiFwhmLine.x2}
+                          y2={plot.antiFwhmLine.y}
+                          stroke="#22c55e"
+                          strokeWidth={2}
+                          strokeDasharray="2 3"
+                          strokeLinecap="round"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      )}
+                      {showFwhm && plot.stokesFwhmLine && (
+                        <line
+                          x1={plot.stokesFwhmLine.x1}
+                          y1={plot.stokesFwhmLine.y}
+                          x2={plot.stokesFwhmLine.x2}
+                          y2={plot.stokesFwhmLine.y}
+                          stroke="#f59e0b"
+                          strokeWidth={2}
+                          strokeDasharray="2 3"
+                          strokeLinecap="round"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      )}
                     </g>
 
-                    {/* Interactive zoom selection preview */}
-                    {dragBox && (
-                      <rect
-                        x={Math.min(dragBox.x0, dragBox.x1)}
-                        y={zoomMode === 'marquee' ? Math.min(dragBox.y0, dragBox.y1) : padT}
-                        width={Math.abs(dragBox.x1 - dragBox.x0)}
-                        height={
-                          zoomMode === 'marquee' ? Math.abs(dragBox.y1 - dragBox.y0) : ph
-                        }
-                        fill="rgba(56, 189, 248, 0.18)"
-                        stroke="#38bdf8"
-                        strokeWidth={1.2}
-                        strokeDasharray="4 2"
+                    {/* Hover crosshair & live coordinate readout (DOM-driven, zero re-renders) */}
+                    <g ref={crosshairGroupRef} style={{ display: 'none' }} pointerEvents="none">
+                      <line
+                        ref={crosshairVRef}
+                        x1={padL}
+                        y1={padT}
+                        x2={padL}
+                        y2={h - padB}
+                        stroke="rgba(148, 163, 184, 0.45)"
+                        strokeWidth={1}
+                        strokeDasharray="3 3"
                       />
-                    )}
+                      <line
+                        ref={crosshairHRef}
+                        x1={padL}
+                        y1={padT}
+                        x2={w - padR}
+                        y2={padT}
+                        stroke="rgba(148, 163, 184, 0.45)"
+                        strokeWidth={1}
+                        strokeDasharray="3 3"
+                      />
+                      <rect
+                        ref={crosshairBgRef}
+                        x={padL + 8}
+                        y={padT + 8}
+                        width={230}
+                        height={22}
+                        rx={4}
+                        fill="rgba(9, 14, 24, 0.88)"
+                        stroke="rgba(56, 189, 248, 0.45)"
+                        strokeWidth={1}
+                      />
+                      <text
+                        ref={crosshairTextRef}
+                        x={padL + 16}
+                        y={padT + 22.5}
+                        fill="#e0f2fe"
+                        fontSize={11}
+                        className="mono"
+                      />
+                    </g>
+
                   </g>
                 </svg>
 
@@ -926,22 +1392,6 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                   <div className="btn-row">
                     <button
                       type="button"
-                      className={`small${zoomMode === 'marquee' ? ' active' : ''}`}
-                      title="Drag a box on the spectrum to zoom X and Y"
-                      onClick={() => setZoomMode('marquee')}
-                    >
-                      <IconMarqueeZoom size={13} /> Marquee zoom
-                    </button>
-                    <button
-                      type="button"
-                      className={`small${zoomMode === 'xrange' ? ' active' : ''}`}
-                      title="Drag horizontally across an X-axis range to zoom in"
-                      onClick={() => setZoomMode('xrange')}
-                    >
-                      <IconXRangeZoom size={13} /> Vertical zoom (X range)
-                    </button>
-                    <button
-                      type="button"
                       className="small"
                       disabled={zoomRange === null}
                       onClick={() => setZoomRange(null)}
@@ -950,7 +1400,7 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                     </button>
                   </div>
                   <span className="muted">
-                    Drag plot or X/Y axes to zoom (Shift+drag axis to pan) | Double-click → Reset zoom
+                    Wheel: zoom | Middle-drag: pan | Drag X/Y axes: zoom axis | Double-click: reset
                   </span>
                 </div>
               </>
@@ -995,6 +1445,22 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                   />
                   <span className="legend-dot" style={{ background: '#22c55e' }} />
                   Show Lorentzian fits
+                </label>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={showFwhm}
+                    onChange={(e) => setShowFwhm(e.target.checked)}
+                  />
+                  <span
+                    style={{
+                      width: 12,
+                      borderTop: '2px dotted #22c55e',
+                      display: 'inline-block',
+                      flexShrink: 0,
+                    }}
+                  />
+                  Show FWHM
                 </label>
                 <label className="check-row">
                   <input
@@ -1094,6 +1560,21 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                 </div>
               </>
             )}
+
+            <div className="divider" />
+
+            <div>
+              <div className="panel-title">Export</div>
+              <button
+                type="button"
+                className="primary"
+                style={{ width: '100%' }}
+                disabled={!plot}
+                onClick={openExportModal}
+              >
+                <IconDownload size={13} /> Export spectrum
+              </button>
+            </div>
           </aside>
         </div>
 
@@ -1118,6 +1599,125 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
           </svg>
         </div>
       </div>
+
+      {showExportModal && plot && (
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 70 }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Export Spectrum"
+          onClick={() => setShowExportModal(false)}
+        >
+          <div
+            className="panel"
+            style={{
+              width: 'min(540px, 94vw)',
+              padding: 16,
+              background: 'var(--bg-card)',
+              borderColor: 'var(--border-strong)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>Export Spectrum</div>
+              <span className="muted mono" style={{ fontSize: 11 }}>
+                Cell ({point.cellI}, {point.cellJ})
+              </span>
+            </div>
+
+            {/* Live preview of exported spectrum */}
+            <div
+              style={{
+                borderRadius: 6,
+                overflow: 'hidden',
+                border: '1px solid var(--border-strong)',
+                background: exportTheme === 'light' ? '#ffffff' : '#080d17',
+              }}
+            >
+              {exportPreviewUrl && (
+                <img
+                  src={exportPreviewUrl}
+                  alt="Spectrum export preview"
+                  style={{ width: '100%', height: 'auto', display: 'block' }}
+                />
+              )}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <span className="muted" style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase' }}>
+                  Theme
+                </span>
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={exportTheme === 'light' ? 'active' : ''}
+                    onClick={() => setExportTheme('light')}
+                  >
+                    Clear (Light)
+                  </button>
+                  <button
+                    type="button"
+                    className={exportTheme === 'dark' ? 'active' : ''}
+                    onClick={() => setExportTheme('dark')}
+                  >
+                    Dark
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <span className="muted" style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase' }}>
+                  Format
+                </span>
+                <div className="segmented">
+                  {(['png', 'svg', 'bmp', 'tiff'] as const).map((fmtOpt) => (
+                    <button
+                      key={fmtOpt}
+                      type="button"
+                      className={exportFormat === fmtOpt ? 'active' : ''}
+                      onClick={() => setExportFormat(fmtOpt)}
+                    >
+                      {fmtOpt.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="muted" style={{ fontSize: 11 }}>
+              {exportFormat === 'svg'
+                ? 'Scalable vector graphic (.svg) — preserves current zoom, raw curve, and Lorentzian fits.'
+                : `High-DPI raster image (${w * 2} × ${h * 2} px, 300 DPI) — preserves current zoom, raw curve, and Lorentzian fits.`}
+            </div>
+
+            {exportError && <div className="error-banner">{exportError}</div>}
+
+            <div className="btn-row" style={{ justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                disabled={isExporting}
+                onClick={() => setShowExportModal(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={isExporting}
+                onClick={() => void handleConfirmExport()}
+              >
+                <IconDownload size={13} />{' '}
+                {isExporting ? 'Exporting…' : `Export .${exportFormat.toUpperCase()}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {ctxMenu && (
         <ContextMenu
