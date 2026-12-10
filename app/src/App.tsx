@@ -604,19 +604,24 @@ export const App: React.FC = () => {
     if (fileList.length === 0 || isBusy) return;
 
     setSessionMessage(null);
-    const { acquisitions, skipped: skippedFolders } = discoverAcquisitions(fileList);
-    setSkipped(skippedFolders);
-
-    if (acquisitions.length === 0) {
-      setSlices([]);
-      selectSingleSlice(null);
-      return;
-    }
-
     setIsLoadingFolder(true);
-    setLoadProgress({ done: 0, total: acquisitions.length });
+    setLoadProgress(null);
 
     try {
+      // Yield one paint frame so the viewer immediately displays the loading overlay
+      // before scanning potentially tens of thousands of files (e.g. Spectra/ folders)
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+
+      const { acquisitions, skipped: skippedFolders } = discoverAcquisitions(fileList);
+      setSkipped(skippedFolders);
+
+      if (acquisitions.length === 0) {
+        setSlices([]);
+        selectSingleSlice(null);
+        return;
+      }
+
+      setLoadProgress({ done: 0, total: acquisitions.length });
       await workerRef.current!.clearAll();
       const loaded: SliceRecord[] = [];
       let prevScale: number | null = null;
@@ -2447,6 +2452,8 @@ export const App: React.FC = () => {
             colormap={colormap}
             regionOpacity={regionOpacity}
             isBusy={isBusy}
+            isLoading={isLoadingFolder}
+            loadProgress={loadProgress}
             isModalOpen={Boolean(show3DModal || spectrumCell || showHelpModal || confirmDialog)}
             onChangeRegionOpacity={setRegionOpacity}
             onSelectParamMap={setActiveViewerParamMap}

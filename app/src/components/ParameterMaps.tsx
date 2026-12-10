@@ -274,11 +274,13 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
         title={
           canMaximize
             ? isMaximized
-              ? 'Double-click to return to Brightfield • Right-click for options'
-              : `Double-click to show ${title} map in main viewer • Right-click for options`
+              ? mapOnly
+                ? `${title} map shown in main viewer • Right-click for options`
+                : 'Click to return to Brightfield • Right-click for options'
+              : `Click to show ${title} map in main viewer • Right-click for options`
             : 'Right-click for options'
         }
-        onDoubleClick={() => {
+        onClick={() => {
           if (canMaximize) onMaximize(paramKey);
         }}
         onContextMenu={(e) => {

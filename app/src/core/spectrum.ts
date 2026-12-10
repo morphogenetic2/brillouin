@@ -425,3 +425,90 @@ export function fitBrillouinDoublet(
     stokesCurve,
   };
 }
+
+export interface SpectrumZoomRange {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+}
+
+export interface AxisDragOptions {
+  pan?: boolean;
+  axisLengthPx: number;
+  minSpan: number;
+  maxSpan: number;
+}
+
+/**
+ * Computes the updated X/Y spectrum range when dragging along the X or Y axis.
+ * - Zoom mode: X drag right zooms in, left zooms out; Y drag up zooms in, down zooms out,
+ *   keeping the data value at `anchorFrac` pinned under the initial grab position.
+ * - Pan mode (Shift+drag): smoothly shifts the axis range proportionally to drag delta.
+ */
+export function computeAxisDragZoomRange(
+  start: SpectrumZoomRange,
+  axis: 'x' | 'y',
+  deltaPx: number,
+  anchorFrac: number,
+  opts: AxisDragOptions,
+): SpectrumZoomRange {
+  const frac = Math.max(0, Math.min(1, anchorFrac));
+  const len = Math.max(1, opts.axisLengthPx);
+
+  if (axis === 'x') {
+    const span0 = Math.max(1e-9, start.x1 - start.x0);
+    if (opts.pan) {
+      const shift = -(deltaPx / len) * span0;
+      return { ...start, x0: start.x0 + shift, x1: start.x1 + shift };
+    }
+    const factor = Math.exp(-deltaPx / 150);
+    const newSpan = Math.max(opts.minSpan, Math.min(opts.maxSpan, span0 * factor));
+    const anchor = start.x0 + frac * span0;
+    return {
+      ...start,
+      x0: anchor - frac * newSpan,
+      x1: anchor + (1 - frac) * newSpan,
+    };
+  }
+
+  const span0 = Math.max(1e-9, start.y1 - start.y0);
+  if (opts.pan) {
+    const shift = (deltaPx / len) * span0;
+    return { ...start, y0: start.y0 + shift, y1: start.y1 + shift };
+  }
+  // SVG Y grows downward, so dragging UP (deltaPx < 0) shrinks span -> zooms IN
+  const factor = Math.exp(deltaPx / 140);
+  const newSpan = Math.max(opts.minSpan, Math.min(opts.maxSpan, span0 * factor));
+  // anchorFrac is 0 at top (y1) and 1 at bottom (y0)
+  const anchor = start.y1 - frac * span0;
+  return {
+    ...start,
+    y1: anchor + frac * newSpan,
+    y0: anchor - (1 - frac) * newSpan,
+  };
+}
+
+/**
+ * Computes the exact affine SVG transform `translate(tx, ty) scale(sx, sy)` that maps
+ * paths rendered in `base` coordinates into `live` coordinates without rebuilding path strings.
+ */
+export function computePlotSvgTransform(
+  base: SpectrumZoomRange,
+  live: SpectrumZoomRange,
+  padL: number,
+  padT: number,
+  pw: number,
+  ph: number,
+): { sx: number; sy: number; tx: number; ty: number } {
+  const baseSpanX = Math.max(1e-9, base.x1 - base.x0);
+  const liveSpanX = Math.max(1e-9, live.x1 - live.x0);
+  const baseSpanY = Math.max(1e-9, base.y1 - base.y0);
+  const liveSpanY = Math.max(1e-9, live.y1 - live.y0);
+
+  const sx = baseSpanX / liveSpanX;
+  const sy = baseSpanY / liveSpanY;
+  const tx = padL * (1 - sx) + ((base.x0 - live.x0) / liveSpanX) * pw;
+  const ty = padT * (1 - sy) + ((live.y1 - base.y1) / liveSpanY) * ph;
+  return { sx, sy, tx, ty };
+}

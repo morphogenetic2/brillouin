@@ -95,7 +95,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                   <p>
                     Use <em>Auto (Otsu)</em> or drag the histogram threshold, then refine with{' '}
                     <em>Lasso</em> (<kbd>L</kbd>), <em>Brush</em> (<kbd>B</kbd>), <em>Polygon</em>{' '}
-                    (<kbd>P</kbd>), or <em>Paint Exclude</em>. Double-click any Brillouin map below
+                    (<kbd>P</kbd>), or <em>Paint Exclude</em>. Click any Brillouin map below
                     the viewer to maximize it and segment directly on Shift, FWHM, or Amplitude.
                   </p>
                 </li>
@@ -294,7 +294,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                         <td>Temporarily erase with Brush, Lasso, or Polygon</td>
                       </tr>
                       <tr>
-                        <td>Double-click map</td>
+                        <td>Click map</td>
                         <td>Send map to main viewer (or return to Brightfield)</td>
                       </tr>
                       <tr>

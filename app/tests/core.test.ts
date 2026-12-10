@@ -41,7 +41,11 @@ import {
   parseFolderTimestamp,
   parseScanTableCsv,
 } from '../src/core/parsers';
-import { parseSpectrumCsv } from '../src/core/spectrum';
+import {
+  computeAxisDragZoomRange,
+  computePlotSvgTransform,
+  parseSpectrumCsv,
+} from '../src/core/spectrum';
 import { parseSession, serializeSession } from '../src/core/session';
 import {
   computeBoxPlotStats,
@@ -1013,5 +1017,61 @@ describe('3D voxel O(N) depth sorting', () => {
     const bufBefore = scratch.sortedOffsets.buffer;
     const second = sortVoxelsBackToFront(offsets, colors, n, -dirX, dirY, dirZ, zScale, scratch);
     expect(second.sortedOffsets.buffer).toBe(bufBefore);
+  });
+});
+
+describe('spectrum axis-drag zoom & SVG transform', () => {
+  it('zooms X right=in / left=out, zooms Y up=in / down=out while pinning anchor, and pans with Shift', () => {
+    const start = { x0: -10, x1: 10, y0: 0, y1: 1000 };
+
+    // Drag X right (+150 px) anchored at frac=0.75 (data X = +5) -> zooms in (span shrinks) & pins X=+5
+    const xZoomIn = computeAxisDragZoomRange(start, 'x', 150, 0.75, {
+      axisLengthPx: 800,
+      minSpan: 0.01,
+      maxSpan: 400,
+    });
+    expect(xZoomIn.x1 - xZoomIn.x0).toBeLessThan(20);
+    expect(xZoomIn.x0 + 0.75 * (xZoomIn.x1 - xZoomIn.x0)).toBeCloseTo(5, 6);
+    expect(xZoomIn.y0).toBe(0);
+    expect(xZoomIn.y1).toBe(1000);
+
+    // Drag Y up (-140 px) anchored at frac=0.8 (data Y = 200) -> zooms in (span shrinks) & pins Y=200
+    const yZoomIn = computeAxisDragZoomRange(start, 'y', -140, 0.8, {
+      axisLengthPx: 450,
+      minSpan: 0.1,
+      maxSpan: 20000,
+    });
+    expect(yZoomIn.y1 - yZoomIn.y0).toBeLessThan(1000);
+    expect(yZoomIn.y1 - 0.8 * (yZoomIn.y1 - yZoomIn.y0)).toBeCloseTo(200, 6);
+
+    // Shift+drag X right by half axis length pans left by half span
+    const xPan = computeAxisDragZoomRange(start, 'x', 400, 0.5, {
+      pan: true,
+      axisLengthPx: 800,
+      minSpan: 0.01,
+      maxSpan: 400,
+    });
+    expect(xPan.x0).toBeCloseTo(-20, 6);
+    expect(xPan.x1).toBeCloseTo(0, 6);
+  });
+
+  it('computes exact affine SVG transform mapping committed plot coords to live zoomed coords', () => {
+    const base = { x0: -10, x1: 10, y0: 0, y1: 1000 };
+    const live = { x0: -2, x1: 8, y0: 100, y1: 600 };
+    const padL = 66;
+    const padT = 20;
+    const pw = 830;
+    const ph = 454;
+
+    const { sx, sy, tx, ty } = computePlotSvgTransform(base, live, padL, padT, pw, ph);
+
+    // Verify arbitrary data point (X=3, Y=400) transforms to exact target screen coordinates
+    const xOld = padL + ((3 - base.x0) / (base.x1 - base.x0)) * pw;
+    const yOld = padT + ((base.y1 - 400) / (base.y1 - base.y0)) * ph;
+    const xExpected = padL + ((3 - live.x0) / (live.x1 - live.x0)) * pw;
+    const yExpected = padT + ((live.y1 - 400) / (live.y1 - live.y0)) * ph;
+
+    expect(xOld * sx + tx).toBeCloseTo(xExpected, 6);
+    expect(yOld * sy + ty).toBeCloseTo(yExpected, 6);
   });
 });

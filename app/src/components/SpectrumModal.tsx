@@ -1,8 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  computeAxisDragZoomRange,
+  computePlotSvgTransform,
   fitBrillouinDoublet,
   parseSpectrumCsv,
   type RawSpectrum,
+  type SpectrumZoomRange,
 } from '../core/spectrum';
 import type { RegionName } from '../core/types';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
@@ -54,24 +57,40 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
 
   // Spectrum zoom & context menu state
   const [zoomMode, setZoomMode] = useState<'marquee' | 'xrange'>('marquee');
-  const [zoomRange, setZoomRange] = useState<{
-    x0: number;
-    x1: number;
-    y0: number;
-    y1: number;
-  } | null>(null);
+  const [zoomRange, setZoomRange] = useState<SpectrumZoomRange | null>(null);
   const [dragBox, setDragBox] = useState<{
     x0: number;
     y0: number;
     x1: number;
     y1: number;
   } | null>(null);
+  const [hoveredAxis, setHoveredAxis] = useState<'x' | 'y' | null>(null);
+  const [activeAxisDrag, setActiveAxisDrag] = useState<{ axis: 'x' | 'y'; pan: boolean } | null>(
+    null,
+  );
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
     items: ContextMenuItem[];
   } | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const curvesGroupRef = useRef<SVGGElement | null>(null);
+  const markersGroupRef = useRef<SVGGElement | null>(null);
+  const xTickRefs = useRef<(SVGTextElement | null)[]>([]);
+  const yTickRefs = useRef<(SVGTextElement | null)[]>([]);
+  const axisDragRef = useRef<{
+    axis: 'x' | 'y';
+    pan: boolean;
+    startSvgX: number;
+    startSvgY: number;
+    anchorFrac: number;
+    baseRange: SpectrumZoomRange;
+    liveRange: SpectrumZoomRange;
+    minSpan: number;
+    maxSpan: number;
+    moved: boolean;
+  } | null>(null);
+  const axisRafRef = useRef<number | null>(null);
 
   // Reset zoom when switching X-axis units (GHz vs nm)
   useEffect(() => {
@@ -199,6 +218,8 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
     return {
       xs,
       ys,
+      baseXSpan: Math.max(1e-9, xMax - xMin),
+      baseYSpan: Math.max(10, yMaxAll - Math.min(0, yMin)),
       xMin: viewXMin,
       xMax: viewXMax,
       yLo: viewYLo,
@@ -220,7 +241,22 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
     };
   }, [rawSpectrum, fit, xAxisMode, zoomToBrillouinY, zoomRange]);
 
-  const clientToSvg = (clientX: number, clientY: number) => {
+  // Clear temporary realtime SVG transform on the exact paint frame new paths commit
+  useLayoutEffect(() => {
+    curvesGroupRef.current?.removeAttribute('transform');
+    markersGroupRef.current?.removeAttribute('transform');
+  }, [plot]);
+
+  useEffect(() => {
+    return () => {
+      if (axisRafRef.current !== null) {
+        window.cancelAnimationFrame(axisRafRef.current);
+        axisRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const clientToSvgRaw = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
     if (!svg) return { x: padL, y: padT };
     const ctm = svg.getScreenCTM();
@@ -229,34 +265,175 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
       pt.x = clientX;
       pt.y = clientY;
       const local = pt.matrixTransform(ctm.inverse());
-      return {
-        x: Math.max(padL, Math.min(w - padR, local.x)),
-        y: Math.max(padT, Math.min(h - padB, local.y)),
-      };
+      return { x: local.x, y: local.y };
     }
     const rect = svg.getBoundingClientRect();
-    const sx = ((clientX - rect.left) / Math.max(1, rect.width)) * w;
-    const sy = ((clientY - rect.top) / Math.max(1, rect.height)) * h;
     return {
-      x: Math.max(padL, Math.min(w - padR, sx)),
-      y: Math.max(padT, Math.min(h - padB, sy)),
+      x: ((clientX - rect.left) / Math.max(1, rect.width)) * w,
+      y: ((clientY - rect.top) / Math.max(1, rect.height)) * h,
     };
+  };
+
+  const clientToSvg = (clientX: number, clientY: number) => {
+    const raw = clientToSvgRaw(clientX, clientY);
+    return {
+      x: Math.max(padL, Math.min(w - padR, raw.x)),
+      y: Math.max(padT, Math.min(h - padB, raw.y)),
+    };
+  };
+
+  const detectAxisZone = (sx: number, sy: number): 'x' | 'y' | null => {
+    // Bottom X-axis strip (axis line + ticks + title)
+    if (sx >= padL && sx <= w - padR && sy >= h - padB - 6 && sy <= h) {
+      return 'x';
+    }
+    // Left Y-axis strip (axis line + ticks + title)
+    if (sx >= 0 && sx <= padL + 6 && sy >= padT && sy <= h - padB) {
+      return 'y';
+    }
+    return null;
+  };
+
+  const applyLiveAxisTransform = (base: SpectrumZoomRange, live: SpectrumZoomRange) => {
+    const { sx, sy, tx, ty } = computePlotSvgTransform(base, live, padL, padT, pw, ph);
+    if (curvesGroupRef.current) {
+      curvesGroupRef.current.setAttribute(
+        'transform',
+        `translate(${tx.toFixed(3)} ${ty.toFixed(3)}) scale(${sx.toFixed(6)} ${sy.toFixed(6)})`,
+      );
+    }
+    if (markersGroupRef.current) {
+      markersGroupRef.current.setAttribute(
+        'transform',
+        `translate(${tx.toFixed(3)} 0) scale(${sx.toFixed(6)} 1)`,
+      );
+    }
+    // Update axis tick labels live in DOM (zero React re-renders)
+    const xDecimals = xAxisMode === 'ghz' ? 2 : 4;
+    const xFracs = [0, 0.2, 0.4, 0.6, 0.8, 1];
+    for (let i = 0; i < xFracs.length; i++) {
+      const el = xTickRefs.current[i];
+      if (el) {
+        const val = live.x0 + xFracs[i]! * (live.x1 - live.x0);
+        el.textContent = val.toFixed(xDecimals);
+      }
+    }
+    const yFracs = [0, 0.25, 0.5, 0.75, 1];
+    for (let i = 0; i < yFracs.length; i++) {
+      const el = yTickRefs.current[i];
+      if (el) {
+        const val = live.y1 - yFracs[i]! * (live.y1 - live.y0);
+        el.textContent = val.toFixed(0);
+      }
+    }
   };
 
   const handlePlotPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button !== 0 || !plot) return;
+    const raw = clientToSvgRaw(e.clientX, e.clientY);
+    const axis = detectAxisZone(raw.x, raw.y);
+
+    if (axis) {
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const baseRange: SpectrumZoomRange = {
+        x0: plot.xMin,
+        x1: plot.xMax,
+        y0: plot.yLo,
+        y1: plot.yHi,
+      };
+      const anchorFrac =
+        axis === 'x'
+          ? Math.max(0, Math.min(1, (raw.x - padL) / pw))
+          : Math.max(0, Math.min(1, (raw.y - padT) / ph));
+      const minSpan =
+        axis === 'x' ? plot.baseXSpan * 1e-4 : Math.max(1e-2, plot.baseYSpan * 1e-4);
+      const maxSpan =
+        axis === 'x' ? plot.baseXSpan * 20 : Math.max(200, plot.baseYSpan * 20);
+      axisDragRef.current = {
+        axis,
+        pan: e.shiftKey,
+        startSvgX: raw.x,
+        startSvgY: raw.y,
+        anchorFrac,
+        baseRange,
+        liveRange: baseRange,
+        minSpan,
+        maxSpan,
+        moved: false,
+      };
+      setActiveAxisDrag({ axis, pan: e.shiftKey });
+      return;
+    }
+
+    // Only start marquee / X-range zoom when pointer is inside the plot area
+    if (raw.x < padL || raw.x > w - padR || raw.y < padT || raw.y > h - padB) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = clientToSvg(e.clientX, e.clientY);
     setDragBox({ x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y });
   };
 
   const handlePlotPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!dragBox) return;
-    const pt = clientToSvg(e.clientX, e.clientY);
-    setDragBox((prev) => (prev ? { ...prev, x1: pt.x, y1: pt.y } : null));
+    const axisDrag = axisDragRef.current;
+    if (axisDrag) {
+      const raw = clientToSvgRaw(e.clientX, e.clientY);
+      const deltaPx =
+        axisDrag.axis === 'x' ? raw.x - axisDrag.startSvgX : raw.y - axisDrag.startSvgY;
+      if (Math.abs(deltaPx) > 1.5) axisDrag.moved = true;
+      axisDrag.liveRange = computeAxisDragZoomRange(
+        axisDrag.baseRange,
+        axisDrag.axis,
+        deltaPx,
+        axisDrag.anchorFrac,
+        {
+          pan: axisDrag.pan,
+          axisLengthPx: axisDrag.axis === 'x' ? pw : ph,
+          minSpan: axisDrag.minSpan,
+          maxSpan: axisDrag.maxSpan,
+        },
+      );
+      if (axisRafRef.current === null) {
+        axisRafRef.current = window.requestAnimationFrame(() => {
+          axisRafRef.current = null;
+          const cur = axisDragRef.current;
+          if (cur) {
+            applyLiveAxisTransform(cur.baseRange, cur.liveRange);
+          }
+        });
+      }
+      return;
+    }
+
+    if (dragBox) {
+      const pt = clientToSvg(e.clientX, e.clientY);
+      setDragBox((prev) => (prev ? { ...prev, x1: pt.x, y1: pt.y } : null));
+      return;
+    }
+
+    const raw = clientToSvgRaw(e.clientX, e.clientY);
+    const nextAxis = detectAxisZone(raw.x, raw.y);
+    setHoveredAxis((prev) => (prev === nextAxis ? prev : nextAxis));
   };
 
   const handlePlotPointerUp = () => {
+    const axisDrag = axisDragRef.current;
+    if (axisDrag) {
+      axisDragRef.current = null;
+      if (axisRafRef.current !== null) {
+        window.cancelAnimationFrame(axisRafRef.current);
+        axisRafRef.current = null;
+      }
+      setActiveAxisDrag(null);
+      if (axisDrag.moved) {
+        // Commit crisp recalculated SVG paths at full precision on release
+        setZoomRange(axisDrag.liveRange);
+      } else {
+        curvesGroupRef.current?.removeAttribute('transform');
+        markersGroupRef.current?.removeAttribute('transform');
+      }
+      return;
+    }
+
     if (!dragBox || !plot) {
       setDragBox(null);
       return;
@@ -449,12 +626,28 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                     background: '#080d17',
                     border: '1px solid var(--border)',
                     borderRadius: 6,
-                    cursor: zoomMode === 'marquee' ? 'crosshair' : 'ew-resize',
+                    cursor: activeAxisDrag
+                      ? activeAxisDrag.pan
+                        ? 'grabbing'
+                        : activeAxisDrag.axis === 'x'
+                          ? 'ew-resize'
+                          : 'ns-resize'
+                      : hoveredAxis === 'x'
+                        ? 'ew-resize'
+                        : hoveredAxis === 'y'
+                          ? 'ns-resize'
+                          : zoomMode === 'marquee'
+                            ? 'crosshair'
+                            : 'ew-resize',
                     userSelect: 'none',
                   }}
                   onPointerDown={handlePlotPointerDown}
                   onPointerMove={handlePlotPointerMove}
                   onPointerUp={handlePlotPointerUp}
+                  onPointerCancel={handlePlotPointerUp}
+                  onPointerLeave={() => {
+                    if (!axisDragRef.current) setHoveredAxis(null);
+                  }}
                   onDoubleClick={() => setZoomRange(null)}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -503,6 +696,30 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                     </clipPath>
                   </defs>
 
+                  {/* Interactive axis hover highlights */}
+                  {(hoveredAxis === 'y' || activeAxisDrag?.axis === 'y') && (
+                    <rect
+                      x={2}
+                      y={padT}
+                      width={padL - 2}
+                      height={ph}
+                      rx={4}
+                      fill="rgba(56, 189, 248, 0.1)"
+                      pointerEvents="none"
+                    />
+                  )}
+                  {(hoveredAxis === 'x' || activeAxisDrag?.axis === 'x') && (
+                    <rect
+                      x={padL}
+                      y={h - padB}
+                      width={pw}
+                      height={padB - 2}
+                      rx={4}
+                      fill="rgba(56, 189, 248, 0.1)"
+                      pointerEvents="none"
+                    />
+                  )}
+
                   {/* Horizontal grid & Y ticks */}
                   {[0, 0.25, 0.5, 0.75, 1].map((f, idx) => {
                     const y = padT + f * ph;
@@ -511,10 +728,17 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                       <g key={`y-${idx}`}>
                         <line x1={padL} y1={y} x2={w - padR} y2={y} stroke="#1a2438" />
                         <text
+                          ref={(el) => {
+                            yTickRefs.current[idx] = el;
+                          }}
                           x={padL - 8}
                           y={y + 3}
                           textAnchor="end"
-                          fill="#94a3b8"
+                          fill={
+                            hoveredAxis === 'y' || activeAxisDrag?.axis === 'y'
+                              ? '#e0f2fe'
+                              : '#94a3b8'
+                          }
                           fontSize={11}
                           className="mono"
                         >
@@ -532,10 +756,17 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                       <g key={`x-${idx}`}>
                         <line x1={x} y1={padT} x2={x} y2={h - padB} stroke="#1a2438" />
                         <text
+                          ref={(el) => {
+                            xTickRefs.current[idx] = el;
+                          }}
                           x={x}
                           y={h - padB + 16}
                           textAnchor="middle"
-                          fill="#94a3b8"
+                          fill={
+                            hoveredAxis === 'x' || activeAxisDrag?.axis === 'x'
+                              ? '#e0f2fe'
+                              : '#94a3b8'
+                          }
                           fontSize={11}
                           className="mono"
                         >
@@ -546,8 +777,26 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                   })}
 
                   {/* Axes */}
-                  <line x1={padL} y1={padT} x2={padL} y2={h - padB} stroke="#475569" />
-                  <line x1={padL} y1={h - padB} x2={w - padR} y2={h - padB} stroke="#475569" />
+                  <line
+                    x1={padL}
+                    y1={padT}
+                    x2={padL}
+                    y2={h - padB}
+                    stroke={
+                      hoveredAxis === 'y' || activeAxisDrag?.axis === 'y' ? '#38bdf8' : '#475569'
+                    }
+                    strokeWidth={hoveredAxis === 'y' || activeAxisDrag?.axis === 'y' ? 2 : 1}
+                  />
+                  <line
+                    x1={padL}
+                    y1={h - padB}
+                    x2={w - padR}
+                    y2={h - padB}
+                    stroke={
+                      hoveredAxis === 'x' || activeAxisDrag?.axis === 'x' ? '#38bdf8' : '#475569'
+                    }
+                    strokeWidth={hoveredAxis === 'x' || activeAxisDrag?.axis === 'x' ? 2 : 1}
+                  />
 
                   {/* Axis titles */}
                   <text
@@ -574,50 +823,77 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
 
                   {/* Clipped data & markers */}
                   <g clipPath="url(#spectrum-plot-clip)">
-                    {/* Rayleigh center marker */}
-                    <line
-                      x1={plot.rayleighX}
-                      y1={padT}
-                      x2={plot.rayleighX}
-                      y2={h - padB}
-                      stroke="rgba(148, 163, 184, 0.5)"
-                      strokeDasharray="4 4"
-                    />
-
-                    {/* Fitted peak center lines */}
-                    {showFit && plot.antiCenterX !== null && (
+                    {/* Vertical markers (X-only realtime transform so they always span full plot height) */}
+                    <g ref={markersGroupRef}>
+                      {/* Rayleigh center marker */}
                       <line
-                        x1={plot.antiCenterX}
+                        x1={plot.rayleighX}
                         y1={padT}
-                        x2={plot.antiCenterX}
+                        x2={plot.rayleighX}
                         y2={h - padB}
-                        stroke="rgba(74, 222, 128, 0.65)"
-                        strokeDasharray="3 3"
+                        stroke="rgba(148, 163, 184, 0.5)"
+                        strokeDasharray="4 4"
+                        vectorEffect="non-scaling-stroke"
                       />
-                    )}
-                    {showFit && plot.stokesCenterX !== null && (
-                      <line
-                        x1={plot.stokesCenterX}
-                        y1={padT}
-                        x2={plot.stokesCenterX}
-                        y2={h - padB}
-                        stroke="rgba(251, 191, 36, 0.65)"
-                        strokeDasharray="3 3"
-                      />
-                    )}
 
-                    {/* Raw spectrum */}
-                    {showRaw && (
-                      <path d={plot.rawPath} fill="none" stroke="#38bdf8" strokeWidth={1.6} />
-                    )}
+                      {/* Fitted peak center lines */}
+                      {showFit && plot.antiCenterX !== null && (
+                        <line
+                          x1={plot.antiCenterX}
+                          y1={padT}
+                          x2={plot.antiCenterX}
+                          y2={h - padB}
+                          stroke="rgba(74, 222, 128, 0.65)"
+                          strokeDasharray="3 3"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      )}
+                      {showFit && plot.stokesCenterX !== null && (
+                        <line
+                          x1={plot.stokesCenterX}
+                          y1={padT}
+                          x2={plot.stokesCenterX}
+                          y2={h - padB}
+                          stroke="rgba(251, 191, 36, 0.65)"
+                          strokeDasharray="3 3"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      )}
+                    </g>
 
-                    {/* Lorentzian fits */}
-                    {showFit && plot.antiStokesPath && (
-                      <path d={plot.antiStokesPath} fill="none" stroke="#22c55e" strokeWidth={2.2} />
-                    )}
-                    {showFit && plot.stokesPath && (
-                      <path d={plot.stokesPath} fill="none" stroke="#f59e0b" strokeWidth={2.2} />
-                    )}
+                    {/* Curves (GPU-composited SVG transform with non-scaling strokes during axis drag) */}
+                    <g ref={curvesGroupRef}>
+                      {/* Raw spectrum */}
+                      {showRaw && (
+                        <path
+                          d={plot.rawPath}
+                          fill="none"
+                          stroke="#38bdf8"
+                          strokeWidth={1.6}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      )}
+
+                      {/* Lorentzian fits */}
+                      {showFit && plot.antiStokesPath && (
+                        <path
+                          d={plot.antiStokesPath}
+                          fill="none"
+                          stroke="#22c55e"
+                          strokeWidth={2.2}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      )}
+                      {showFit && plot.stokesPath && (
+                        <path
+                          d={plot.stokesPath}
+                          fill="none"
+                          stroke="#f59e0b"
+                          strokeWidth={2.2}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      )}
+                    </g>
 
                     {/* Interactive zoom selection preview */}
                     {dragBox && (
@@ -674,7 +950,7 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                     </button>
                   </div>
                   <span className="muted">
-                    Drag to zoom | Double-click or right-click → Reset zoom
+                    Drag plot or X/Y axes to zoom (Shift+drag axis to pan) | Double-click → Reset zoom
                   </span>
                 </div>
               </>

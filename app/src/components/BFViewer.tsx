@@ -132,6 +132,8 @@ interface BFViewerProps {
   colormap: ColormapName;
   regionOpacity: number; // 0..1
   isBusy: boolean;
+  isLoading?: boolean;
+  loadProgress?: { done: number; total: number } | null;
   isModalOpen?: boolean;
   onChangeRegionOpacity: (v: number) => void;
   onSelectParamMap: (p: ParameterKey) => void;
@@ -178,6 +180,8 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   colormap,
   regionOpacity,
   isBusy,
+  isLoading = false,
+  loadProgress = null,
   isModalOpen = false,
   onChangeRegionOpacity,
   onSelectParamMap,
@@ -247,8 +251,17 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [isScanningDrop, setIsScanningDrop] = useState(false);
   const dragDepthRef = useRef(0);
   const [draftPolygon, setDraftPolygon] = useState<Point[]>([]);
+  const lastPolygonCloseMsRef = useRef(0);
+
+  const POLYGON_CLOSE_SNAP_PX = 12;
+  const isNearPolygonStart = (pt: Point, poly: readonly Point[], scale: number): boolean => {
+    if (poly.length < 3) return false;
+    const first = poly[0]!;
+    return Math.hypot(pt.x - first.x, pt.y - first.y) * scale <= POLYGON_CLOSE_SNAP_PX;
+  };
 
   const scheduleRender = useCallback(() => {
     if (rafIdRef.current !== null) return;
@@ -929,6 +942,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
 
     // Live polygon draft preview
     if (draftPolygon.length > 0) {
+      const snapClose = Boolean(cursorImg && isNearPolygonStart(cursorImg, draftPolygon, scale));
       const isColorMap = activeParamMap !== null || dismissBf;
       const polyColor =
         activeDrawValue === 0
@@ -949,14 +963,36 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       for (let i = 1; i < draftPolygon.length; i++) {
         ctx.lineTo(draftPolygon[i]!.x, draftPolygon[i]!.y);
       }
-      if (cursorImg) ctx.lineTo(cursorImg.x, cursorImg.y);
+      if (snapClose) {
+        ctx.closePath();
+        ctx.fillStyle =
+          activeDrawValue === 0
+            ? 'rgba(239, 68, 68, 0.16)'
+            : activeDrawTarget === 'excluded'
+              ? 'rgba(245, 158, 11, 0.18)'
+              : 'rgba(34, 197, 94, 0.18)';
+        ctx.fill();
+      } else if (cursorImg) {
+        ctx.lineTo(cursorImg.x, cursorImg.y);
+      }
       ctx.stroke();
 
       ctx.fillStyle = polyColor;
-      for (const p of draftPolygon) {
+      for (let i = 0; i < draftPolygon.length; i++) {
+        const p = draftPolygon[i]!;
+        const isSnapStart = i === 0 && snapClose;
+        const r = isSnapStart ? Math.max(5.5 / scale, 2.5) : Math.max(3 / scale, 1.5);
         ctx.beginPath();
-        ctx.arc(p.x, p.y, Math.max(3 / scale, 1.5), 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
         ctx.fill();
+        if (isSnapStart) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = Math.max(1.8 / scale, 1);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, Math.max(9 / scale, 4), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = polyColor;
+        }
       }
     }
 
@@ -1069,7 +1105,16 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       draftStrokeRef.current = [pt];
       scheduleRender();
     } else if (tool === 'polygon') {
-      setDraftPolygon((prev) => [...prev, pt]);
+      if (draftPolygon.length === 0 && performance.now() - lastPolygonCloseMsRef.current < 350) {
+        return;
+      }
+      if (isNearPolygonStart(pt, draftPolygon, viewRef.current.scale)) {
+        lastPolygonCloseMsRef.current = performance.now();
+        onCommitPolygon(draftPolygon, value, target);
+        setDraftPolygon([]);
+      } else {
+        setDraftPolygon((prev) => [...prev, pt]);
+      }
     }
   };
 
@@ -1139,6 +1184,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
 
   const handleDoubleClick = () => {
     if (tool === 'polygon' && draftPolygon.length >= 3) {
+      lastPolygonCloseMsRef.current = performance.now();
       onCommitPolygon(draftPolygon, activeDrawRef.current.value, activeDrawRef.current.target);
       setDraftPolygon([]);
     }
@@ -1175,12 +1221,19 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     e.preventDefault();
     dragDepthRef.current = 0;
     setIsDragOver(false);
-    if (isBusy) return;
-    const dropped = await extractDroppedFiles(e.dataTransfer);
-    if (dropped.length > 0) {
-      onDropFiles(dropped);
+    if (isBusy || isScanningDrop) return;
+    setIsScanningDrop(true);
+    try {
+      const dropped = await extractDroppedFiles(e.dataTransfer);
+      if (dropped.length > 0) {
+        onDropFiles(dropped);
+      }
+    } finally {
+      setIsScanningDrop(false);
     }
   };
+
+  const showLoadingOverlay = isLoading || isScanningDrop;
 
   return (
     <div className="panel">
@@ -1317,7 +1370,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
               )}
             </div>
           )}
-          {!hasSliceContent && !isDragOver && (
+          {!hasSliceContent && !isDragOver && !showLoadingOverlay && (
             <div className="viewer-empty">
               <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>
                 No acquisition loaded
@@ -1336,7 +1389,30 @@ export const BFViewer: React.FC<BFViewerProps> = ({
               </button>
             </div>
           )}
-          {isDragOver && (
+          {showLoadingOverlay && (
+            <div className="viewer-loading-overlay" role="status" aria-live="polite">
+              <div className="viewer-spinner" aria-hidden="true" />
+              <div style={{ fontSize: 14, fontWeight: 600 }}>
+                Loading, it may take a few seconds…
+              </div>
+              <div className="muted" style={{ fontSize: 12 }}>
+                {loadProgress && loadProgress.total > 0
+                  ? `Processing slice ${Math.min(loadProgress.done + 1, loadProgress.total)} of ${loadProgress.total}`
+                  : 'Scanning dataset files…'}
+              </div>
+              {loadProgress && loadProgress.total > 0 && (
+                <div className="progress-track" style={{ width: 220, marginTop: 2 }}>
+                  <div
+                    className="progress-fill"
+                    style={{
+                      width: `${(loadProgress.done / Math.max(1, loadProgress.total)) * 100}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+          {isDragOver && !showLoadingOverlay && (
             <div className="viewer-drop-overlay">
               <div>Drop acquisition or z-stack folder here</div>
               <div className="muted">Supports single scan folders or parent z-stack folders</div>
@@ -1363,7 +1439,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         <span ref={statusTextRef}>Zoom: 100%</span>
         <span>
           {draftPolygon.length > 0
-            ? `Polygon: ${draftPolygon.length} pts (Double-click / Enter to close, Esc to cancel)`
+            ? `Polygon: ${draftPolygon.length} pts (Click start point / Double-click / Enter to close, Esc to cancel)`
             : 'Keys: ↑/↓ slice | B/L/P/E/H tools | [/] radius | M/R overlays'}
         </span>
       </div>

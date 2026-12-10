@@ -260,7 +260,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
               ['pan', 'Pan', 'Pan viewer (H or hold Space)', <IconPan key="i" size={13} />],
               ['brush', 'Brush', 'Brush tool (B) — [ / ] adjusts radius', <IconBrush key="i" size={13} />],
               ['eraser', 'Eraser', 'Eraser tool (E)', <IconEraser key="i" size={13} />],
-              ['polygon', 'Polygon', 'Polygon tool (P) — Enter or double-click to close', <IconPolygon key="i" size={13} />],
+              ['polygon', 'Polygon', 'Polygon tool (P) — click start point, Enter, or double-click to close', <IconPolygon key="i" size={13} />],
               ['lasso', 'Lasso', 'Freehand lasso tool (L)', <IconLasso key="i" size={13} />],
             ] as const
           ).map(([id, label, tip, icon]) => (
