@@ -21,6 +21,7 @@ import {
   buildMapOnlySpace,
   computeAutoFitCentreFrame,
   detectYellowFrame,
+  isDarkBrightfieldImage,
   validateFrameCentre,
 } from '../src/core/geometry';
 import {
@@ -120,6 +121,33 @@ describe('geometry', () => {
     // Inpainting removes yellow pixels cleanly
     const gray = buildInpaintedGrayscale(rgba, w, h);
     expect(gray[5 * w + 4]).toBe(100);
+  });
+
+  it('detects fully black or very dark brightfield images while keeping real images intact', () => {
+    // Fully black image
+    expect(isDarkBrightfieldImage(new Uint8Array(10000))).toBe(true);
+
+    // Very dark noisy camera frame (values 0..24)
+    const darkNoise = new Uint8Array(10000);
+    for (let i = 0; i < darkNoise.length; i++) {
+      darkNoise[i] = i % 25;
+    }
+    expect(isDarkBrightfieldImage(darkNoise)).toBe(true);
+
+    // Black frame with a tiny bright laser spot (< 0.5% of pixels)
+    const laserSpot = new Uint8Array(10000).fill(5);
+    for (let i = 0; i < 40; i++) laserSpot[i] = 255;
+    expect(isDarkBrightfieldImage(laserSpot)).toBe(true);
+
+    // Genuine dim brightfield image (background 55, sample 20)
+    const dimBf = new Uint8Array(10000).fill(55);
+    for (let i = 0; i < 2000; i++) dimBf[i] = 20;
+    expect(isDarkBrightfieldImage(dimBf)).toBe(false);
+
+    // Sparse bright features on a dark background (10% bright pixels)
+    const sparseBright = new Uint8Array(10000).fill(5);
+    for (let i = 0; i < 1000; i++) sparseBright[i] = 120;
+    expect(isDarkBrightfieldImage(sparseBright)).toBe(false);
   });
 });
 

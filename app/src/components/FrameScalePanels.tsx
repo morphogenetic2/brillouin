@@ -5,6 +5,7 @@ interface FrameScalePanelsProps {
   frame: FrameRect | null;
   detectedFrame: FrameRect | null;
   hasBfImage?: boolean;
+  isDarkBfImage?: boolean;
   fitCenterX: number | null;
   fitCenterY: number | null;
   N: number;
@@ -26,6 +27,7 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
   frame,
   detectedFrame,
   hasBfImage = true,
+  isDarkBfImage = false,
   fitCenterX,
   fitCenterY,
   N,
@@ -121,9 +123,11 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
         </div>
         {!detectedFrame && frame && (
           <div className="muted" style={{ fontSize: 11, marginBottom: 6 }}>
-            {hasBfImage
-              ? 'No yellow frame detected — auto-placed at fit centre.'
-              : 'No brightfield image — auto-placed at fit centre.'}
+            {!hasBfImage
+              ? 'No brightfield image — auto-placed at fit centre.'
+              : isDarkBfImage
+                ? 'Brightfield image is blank/dark with no yellow frame — switched to map-only mode.'
+                : 'No yellow frame detected — auto-placed at fit centre.'}
           </div>
         )}
 

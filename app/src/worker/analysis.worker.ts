@@ -11,6 +11,7 @@ import {
   buildInpaintedGrayscale,
   buildMapOnlySpace,
   detectYellowFrame,
+  isDarkBrightfieldImage,
   validateFrameCentre,
 } from '../core/geometry';
 import {
@@ -160,6 +161,7 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
         }
 
         const hasBfImage = Boolean(req.bfBmpBuffer);
+        let isDarkBfImage = false;
         let bfWidth: number;
         let bfHeight: number;
         let bfRgba: Uint8ClampedArray;
@@ -177,6 +179,7 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
             ? validateFrameCentre(detectedFrame, fitParams.fitCenterX, fitParams.fitCenterY)
             : true;
           inpaintedGray = buildInpaintedGrayscale(bf.rgba, bf.width, bf.height);
+          isDarkBfImage = isDarkBrightfieldImage(inpaintedGray);
         } else {
           // Synthesize a clean dark placeholder canvas large enough to hold the fit-centre grid
           const estSide =
@@ -243,6 +246,7 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
             payload: {
               sliceId: req.sliceId,
               hasBfImage,
+              isDarkBfImage,
               width: bfWidth,
               height: bfHeight,
               bfRgba,

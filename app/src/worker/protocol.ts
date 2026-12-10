@@ -73,6 +73,7 @@ export type WorkerRequest =
 export interface LoadSlicePayload {
   sliceId: string;
   hasBfImage: boolean;
+  isDarkBfImage: boolean;
   width: number;
   height: number;
   bfRgba: Uint8ClampedArray;

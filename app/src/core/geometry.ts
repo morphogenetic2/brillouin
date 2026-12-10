@@ -294,6 +294,63 @@ export function buildInpaintedGrayscale(
   return gray;
 }
 
+export interface DarkBfThresholds {
+  /** Maximum mean grayscale intensity (0..255). Default 20. */
+  maxMean?: number;
+  /** Maximum 95th-percentile grayscale intensity (0..255). Default 30. */
+  maxP95?: number;
+  /** Maximum 99th-percentile grayscale intensity (0..255). Default 45. */
+  maxP99?: number;
+}
+
+/**
+ * Returns true if an 8-bit grayscale brightfield image is fully black or very dark
+ * (e.g. an uncaptured camera frame / closed shutter / dark noise only).
+ * Uses mean together with 95th and 99th percentiles so a handful of hot pixels
+ * or a small laser spot will not mask an otherwise black frame, while genuine
+ * dim or sparse brightfield images remain untouched.
+ */
+export function isDarkBrightfieldImage(
+  gray: Uint8Array,
+  thresholds?: DarkBfThresholds,
+): boolean {
+  const n = gray.length;
+  if (n === 0) return true;
+
+  const maxMean = thresholds?.maxMean ?? 20;
+  const maxP95 = thresholds?.maxP95 ?? 30;
+  const maxP99 = thresholds?.maxP99 ?? 45;
+
+  const hist = new Uint32Array(256);
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const v = gray[i]!;
+    hist[v] = (hist[v] ?? 0) + 1;
+    sum += v;
+  }
+
+  const mean = sum / n;
+  if (mean > maxMean) return false;
+
+  const target95 = n * 0.95;
+  const target99 = n * 0.99;
+  let acc = 0;
+  let p95 = 255;
+  let p99 = 255;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v]!;
+    if (p95 === 255 && acc >= target95) {
+      p95 = v;
+    }
+    if (acc >= target99) {
+      p99 = v;
+      break;
+    }
+  }
+
+  return p95 <= maxP95 && p99 <= maxP99;
+}
+
 /**
  * Creates a copy of RGBA with exact yellow RGB(255,255,0) pixels inpainted from non-yellow neighbours.
  */

@@ -74,6 +74,7 @@ interface SliceRecord {
   yAbs: number | null;
   zAbs: number | null;
   hasBfImage: boolean;
+  isDarkBfImage: boolean;
   hasFrontPanel: boolean;
   // Raw loaded data
   width: number;
@@ -209,6 +210,12 @@ export const App: React.FC = () => {
     message: string;
     confirmLabel: string;
     onConfirm: () => void;
+  } | null>(null);
+  const [noticeDialog, setNoticeDialog] = useState<{
+    title: string;
+    message: string;
+    secondaryLabel?: string;
+    onSecondary?: () => void;
   } | null>(null);
   const [lockStackScale, setLockStackScale] = useState(true);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -348,6 +355,7 @@ export const App: React.FC = () => {
   cropToScanRef.current = cropToScan;
   const dismissBfRef = useRef(dismissBf);
   dismissBfRef.current = dismissBf;
+  const autoDismissedBfRef = useRef(false);
   const effectiveViewerParamMap: ParameterKey | null = dismissBf
     ? (viewerParamMap ?? 'shift')
     : viewerParamMap;
@@ -381,6 +389,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handleToggleDismissBf = useCallback(() => {
+    autoDismissedBfRef.current = false;
     setDismissBf((prev) => {
       const next = !prev;
       dismissBfRef.current = next;
@@ -590,9 +599,16 @@ export const App: React.FC = () => {
       await workerRef.current!.clearAll();
       const loaded: SliceRecord[] = [];
       let prevScale: number | null = null;
-      const hasAnyBf = acquisitions.some((a) => Boolean(a.files.bfImage));
-      const useMapOnly = !hasAnyBf ? true : dismissBfRef.current;
-      if (!hasAnyBf) {
+      const hasAnyBfFile = acquisitions.some((a) => Boolean(a.files.bfImage));
+      // If a previous folder auto-enabled map-only mode due to missing/dark BF,
+      // don't keep it forced on when loading a new folder that has BF files.
+      let useMapOnly = !hasAnyBfFile
+        ? true
+        : autoDismissedBfRef.current
+          ? false
+          : dismissBfRef.current;
+      if (!hasAnyBfFile) {
+        autoDismissedBfRef.current = true;
         dismissBfRef.current = true;
         setDismissBf(true);
         setActiveViewerParamMap('shift');
@@ -621,6 +637,16 @@ export const App: React.FC = () => {
           bfBmpBuffer: bfBuf,
           frontPanelBmpBuffer: fpBuf,
         });
+
+        const sliceHasUsableBf =
+          payload.hasBfImage && !(payload.detectedFrame === null && payload.isDarkBfImage);
+        if (acquisitions.length === 1 && !sliceHasUsableBf && !useMapOnly) {
+          useMapOnly = true;
+          autoDismissedBfRef.current = true;
+          dismissBfRef.current = true;
+          setDismissBf(true);
+          setActiveViewerParamMap('shift');
+        }
 
         let effectivePxPerMm: number | null = null;
         let source: ScaleInfo['source'] = 'missing';
@@ -671,6 +697,7 @@ export const App: React.FC = () => {
           yAbs: acq.yAbs,
           zAbs: acq.zAbs,
           hasBfImage: payload.hasBfImage,
+          isDarkBfImage: payload.isDarkBfImage,
           hasFrontPanel: Boolean(acq.files.frontPanel),
           width: payload.width,
           height: payload.height,
@@ -751,6 +778,71 @@ export const App: React.FC = () => {
         });
 
         setLoadProgress({ done: idx + 1, total: acquisitions.length });
+      }
+
+      const hasAnyUsableBf = loaded.some(
+        (s) => s.hasBfImage && !(s.detectedFrame === null && s.isDarkBfImage),
+      );
+
+      if (!hasAnyUsableBf) {
+        autoDismissedBfRef.current = true;
+        dismissBfRef.current = true;
+        setDismissBf(true);
+        setViewerParamMap((cur) => cur ?? 'shift');
+        setForceSegmentBrightfield(false);
+
+        if (!useMapOnly) {
+          const mapOnlyHistSource: ThresholdSource =
+            thresholdSourceRef.current === 'brightfield' ? 'shift' : thresholdSourceRef.current;
+          for (let i = 0; i < loaded.length; i++) {
+            const s = loaded[i]!;
+            const mapOnlyAnalysis = await workerRef.current!.analyzeSlice({
+              sliceId: s.id,
+              frame: s.frame,
+              ops: s.ops,
+              settings: s.settings,
+              pxPerMm: s.scaleInfo.effectivePxPerMm,
+              cropHistogram: cropToScanRef.current,
+              histogramSource: mapOnlyHistSource,
+              returnMasks: i === 0,
+              mapOnly: true,
+            });
+            if (mapOnlyAnalysis) {
+              s.geom = mapOnlyAnalysis.geom;
+              s.regions = mapOnlyAnalysis.regions;
+              s.stats = mapOnlyAnalysis.stats;
+              s.boxPlots = mapOnlyAnalysis.boxPlots;
+              s.histogramBins = mapOnlyAnalysis.histogramBins ?? null;
+              s.histogramRange = mapOnlyAnalysis.histogramRange ?? s.histogramRange;
+              s.histogramSource = mapOnlyAnalysis.histogramSource ?? mapOnlyHistSource;
+              s.otsuThreshold = mapOnlyAnalysis.otsuThreshold ?? null;
+              s.foregroundMask = mapOnlyAnalysis.foregroundMask ?? null;
+              s.excludeMask = mapOnlyAnalysis.excludeMask ?? null;
+              s.maskWidth = mapOnlyAnalysis.maskWidth;
+              s.maskHeight = mapOnlyAnalysis.maskHeight;
+            }
+          }
+        }
+
+        setNoticeDialog({
+          title: 'Map View Only',
+          message: 'No brightfield image found, switching to map view only',
+          secondaryLabel: hasAnyBfFile ? 'Keep BF image' : undefined,
+          onSecondary: hasAnyBfFile
+            ? () => {
+                setNoticeDialog(null);
+                autoDismissedBfRef.current = false;
+                dismissBfRef.current = false;
+                setDismissBf(false);
+                setViewerParamMap(null);
+              }
+            : undefined,
+        });
+      } else if (autoDismissedBfRef.current) {
+        autoDismissedBfRef.current = false;
+        dismissBfRef.current = false;
+        setDismissBf(false);
+        setViewerParamMap(null);
       }
 
       setSlices(loaded);
@@ -1021,6 +1113,14 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (noticeDialog) {
+        if (e.key === 'Escape' || e.key === 'Enter') {
+          e.preventDefault();
+          setNoticeDialog(null);
+        }
+        return;
+      }
+
       if (e.key === 'F1' || (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey)) {
         if (!show3DModal && !spectrumCell) {
           e.preventDefault();
@@ -1094,6 +1194,7 @@ export const App: React.FC = () => {
     spectrumCell,
     showHelpModal,
     confirmDialog,
+    noticeDialog,
     isBusy,
   ]);
 
@@ -2321,7 +2422,9 @@ export const App: React.FC = () => {
             colormap={colormap}
             regionOpacity={regionOpacity}
             isBusy={isBusy}
-            isModalOpen={Boolean(show3DModal || spectrumCell || showHelpModal || confirmDialog)}
+            isModalOpen={Boolean(
+              show3DModal || spectrumCell || showHelpModal || confirmDialog || noticeDialog,
+            )}
             onChangeRegionOpacity={setRegionOpacity}
             onSelectParamMap={setActiveViewerParamMap}
             onCloseParamMap={() => {
@@ -2442,6 +2545,7 @@ export const App: React.FC = () => {
                 frame={selectedSlice?.frame ?? null}
                 detectedFrame={selectedSlice?.detectedFrame ?? null}
                 hasBfImage={selectedSlice?.hasBfImage ?? true}
+                isDarkBfImage={selectedSlice?.isDarkBfImage ?? false}
                 fitCenterX={selectedSlice?.fitCenterX ?? null}
                 fitCenterY={selectedSlice?.fitCenterY ?? null}
                 N={selectedSlice?.N ?? 0}
@@ -2681,6 +2785,52 @@ export const App: React.FC = () => {
               </button>
               <button type="button" className="danger" onClick={confirmDialog.onConfirm}>
                 {confirmDialog.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {noticeDialog && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={noticeDialog.title}
+          onClick={() => setNoticeDialog(null)}
+        >
+          <div
+            className="panel"
+            style={{
+              width: 'min(420px, 92vw)',
+              padding: 16,
+              background: 'var(--bg-card)',
+              borderColor: 'var(--accent)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ fontSize: 14, fontWeight: 600, color: '#e0f2fe' }}>
+              {noticeDialog.title}
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>
+              {noticeDialog.message}
+            </div>
+            <div className="btn-row" style={{ justifyContent: 'flex-end' }}>
+              {noticeDialog.secondaryLabel && noticeDialog.onSecondary && (
+                <button type="button" onClick={noticeDialog.onSecondary}>
+                  {noticeDialog.secondaryLabel}
+                </button>
+              )}
+              <button
+                type="button"
+                className="primary"
+                autoFocus
+                onClick={() => setNoticeDialog(null)}
+              >
+                OK
               </button>
             </div>
           </div>

@@ -8,6 +8,7 @@ import {
   buildGridGeometry,
   buildInpaintedGrayscale,
   detectYellowFrame,
+  isDarkBrightfieldImage,
   validateFrameCentre,
 } from '../src/core/geometry';
 import { computeHistogramAndOtsu, replayMaskOps } from '../src/core/maskOps';
@@ -69,6 +70,7 @@ describe.skipIf(!HAS_TESTDATA)('real LightMachinery testdata', () => {
 
       const geom = buildGridGeometry(frame!, shift.width, scan.nx, scan.ny, bf.width, bf.height);
       const gray = buildInpaintedGrayscale(bf.rgba, bf.width, bf.height);
+      expect(isDarkBrightfieldImage(gray)).toBe(false);
       const hist = computeHistogramAndOtsu(gray, bf.width, bf.height, geom.cropRect);
       const replayed = replayMaskOps(
         gray,
