@@ -53,6 +53,7 @@ import {
 } from '../src/core/statistics';
 import { DEFAULT_SLICE_SETTINGS, RegionCode, type MaskOp } from '../src/core/types';
 import { buildOpsFromMapCutoff, buildVoxelVolume } from '../src/core/voxel3d';
+import { computeSteppedNumber, computeSteppedSelectIndex } from '../src/utils/wheelControls';
 
 describe('parsers', () => {
   it('parses acquisition folder timestamps and numeric suffixes', () => {
@@ -133,6 +134,13 @@ describe('geometry', () => {
       darkNoise[i] = i % 25;
     }
     expect(isDarkBrightfieldImage(darkNoise)).toBe(true);
+
+    // Dark uncaptured camera background around intensity 26 (mean ~26, p99 ~30)
+    const darkAmbient = new Uint8Array(10000);
+    for (let i = 0; i < darkAmbient.length; i++) {
+      darkAmbient[i] = 22 + (i % 9);
+    }
+    expect(isDarkBrightfieldImage(darkAmbient)).toBe(true);
 
     // Black frame with a tiny bright laser spot (< 0.5% of pixels)
     const laserSpot = new Uint8Array(10000).fill(5);
@@ -919,5 +927,32 @@ describe('bugfix regressions', () => {
     // BG band [77..79] becomes Excluded, [76] stays Background
     expect(regions[77 * N + 100]).toBe(RegionCode.Excluded);
     expect(regions[76 * N + 100]).toBe(RegionCode.Background);
+  });
+});
+
+describe('hover wheel controls', () => {
+  it('steps numeric textbox values cleanly with step, min, max, decimals, and Shift multiplier', () => {
+    expect(computeSteppedNumber('10', 1, { min: '0', max: '50' })).toBe('11');
+    expect(computeSteppedNumber('0', -1, { min: '0', max: '50' })).toBeNull();
+    expect(computeSteppedNumber('50', 1, { min: '0', max: '50' })).toBeNull();
+    expect(computeSteppedNumber('3134.2', 1, { min: '0', step: '0.1' })).toBe('3134.3');
+    expect(computeSteppedNumber('3134.2', 1, { min: '0', step: '0.1', shiftKey: true })).toBe(
+      '3135.2',
+    );
+    expect(computeSteppedNumber('25', 1, { min: '1', step: '5' })).toBe('30');
+    expect(computeSteppedNumber('', 1, { min: '0', step: '0.1' })).toBe('0.1');
+  });
+
+  it('steps dropdown select indices skipping disabled options and clamping at ends', () => {
+    const opts = [
+      { disabled: false },
+      { disabled: true },
+      { disabled: false },
+      { disabled: false },
+    ];
+    expect(computeSteppedSelectIndex(opts, 0, 1)).toBe(2);
+    expect(computeSteppedSelectIndex(opts, 2, -1)).toBe(0);
+    expect(computeSteppedSelectIndex(opts, 0, -1)).toBe(0);
+    expect(computeSteppedSelectIndex(opts, 3, 1)).toBe(3);
   });
 });

@@ -7,6 +7,7 @@ export interface SummarySliceRow {
   suffix: number;
   zAbs: number | null;
   status: SliceStatus;
+  hasUsableBf?: boolean;
   stats: SliceStats | null;
 }
 
@@ -361,7 +362,12 @@ export const AllSlicesPanel: React.FC<AllSlicesPanelProps> = ({
                   <td className="mono">{s.id}</td>
                   <td className="mono">{s.zAbs !== null ? s.zAbs.toFixed(2) : '—'}</td>
                   <td>
-                    <span className={`pill pill-${s.status}`}>{s.status}</span>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                      <span className={`pill pill-${s.status}`}>{s.status}</span>
+                      {s.hasUsableBf === false && (
+                        <span className="pill pill-no-bf">No BF image</span>
+                      )}
+                    </div>
                   </td>
                   <td className="mono">{s.stats ? s.stats.foreground.shift.n : '—'}</td>
                   <td className="mono">{s.stats ? s.stats.background.shift.n : '—'}</td>

@@ -121,6 +121,7 @@ interface BFViewerProps {
   brushRadius: number;
   cropToScan: boolean;
   dismissBf: boolean;
+  dismissBfHighlightKey?: number;
   showMask: boolean;
   showRegions: boolean;
   showCentres: boolean;
@@ -166,6 +167,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   brushRadius,
   cropToScan,
   dismissBf,
+  dismissBfHighlightKey = 0,
   showMask,
   showRegions,
   showCentres,
@@ -195,6 +197,24 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const statusTextRef = useRef<HTMLSpanElement | null>(null);
+  const dismissBfLabelRef = useRef<HTMLLabelElement | null>(null);
+
+  useEffect(() => {
+    if (!dismissBfHighlightKey) return;
+    const el = dismissBfLabelRef.current;
+    if (!el) return;
+    el.classList.remove('dismiss-bf-highlight');
+    // Force reflow so rapid consecutive triggers cleanly restart the 2-pulse highlight
+    void el.offsetWidth;
+    el.classList.add('dismiss-bf-highlight');
+    const onEnd = () => el.classList.remove('dismiss-bf-highlight');
+    el.addEventListener('animationend', onEnd, { once: true });
+    const timer = window.setTimeout(onEnd, 2000);
+    return () => {
+      el.removeEventListener('animationend', onEnd);
+      window.clearTimeout(timer);
+    };
+  }, [dismissBfHighlightKey]);
 
   // Cached offscreen bitmaps so interactive pointermove/zoom/pan/brush never loop over N*N cells
   const bfCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1161,7 +1181,8 @@ export const BFViewer: React.FC<BFViewerProps> = ({
           <IconFit size={13} /> Fit
         </button>
         <label
-          className="check-row"
+          ref={dismissBfLabelRef}
+          className="check-row dismiss-bf-toggle"
           title="Map-only mode: dismiss the brightfield image and display/segment Brillouin maps at full uncropped resolution"
         >
           <input type="checkbox" checked={dismissBf} onChange={onToggleDismissBf} />

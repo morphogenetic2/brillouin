@@ -63,6 +63,7 @@ import {
   exportOverlayPng,
   exportRegionMapPng,
 } from './utils/canvasExports';
+import { installHoverWheelControls } from './utils/wheelControls';
 import { AnalysisWorkerClient } from './worker/workerClient';
 
 interface SliceRecord {
@@ -121,6 +122,14 @@ interface SliceRecord {
   maskHeight: number;
   lastError: string | null;
   analyzing: boolean;
+}
+
+function sliceHasUsableBf(slice: {
+  hasBfImage: boolean;
+  detectedFrame: FrameRect | null;
+  isDarkBfImage: boolean;
+}): boolean {
+  return slice.hasBfImage && !(slice.detectedFrame === null && slice.isDarkBfImage);
 }
 
 function deriveFlagsAndStatus(
@@ -211,12 +220,11 @@ export const App: React.FC = () => {
     confirmLabel: string;
     onConfirm: () => void;
   } | null>(null);
-  const [noticeDialog, setNoticeDialog] = useState<{
-    title: string;
-    message: string;
-    secondaryLabel?: string;
-    onSecondary?: () => void;
-  } | null>(null);
+  const [dismissBfHighlightKey, setDismissBfHighlightKey] = useState(0);
+  const skipNextSelectPulseRef = useRef(false);
+  const triggerDismissBfHighlight = useCallback(() => {
+    setDismissBfHighlightKey((k) => k + 1);
+  }, []);
   const [lockStackScale, setLockStackScale] = useState(true);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -420,6 +428,9 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  // Enable hover mouse-wheel value stepping on dropdowns and numeric textboxes
+  useEffect(() => installHoverWheelControls(), []);
+
   const selectedSlice = useMemo(
     () => slices.find((s) => s.id === selectedId) ?? null,
     [slices, selectedId],
@@ -538,11 +549,21 @@ export const App: React.FC = () => {
     [updateSliceById, ensureSliceHydrated],
   );
 
-  // Clear any in-progress histogram drag state when switching slices
+  // Clear any in-progress histogram drag state when switching slices, and gently highlight
+  // "Dismiss BF image" when stepping onto a slice without a usable BF image in a mixed stack
   useEffect(() => {
     dragBaseOpsRef.current = null;
     pendingPreviewRef.current = null;
-  }, [selectedId]);
+    if (skipNextSelectPulseRef.current) {
+      skipNextSelectPulseRef.current = false;
+      return;
+    }
+    if (isLoadingFolder) return;
+    const current = slicesRef.current.find((s) => s.id === selectedId);
+    if (current && !sliceHasUsableBf(current) && !dismissBfRef.current) {
+      triggerDismissBfHighlight();
+    }
+  }, [selectedId, isLoadingFolder, triggerDismissBfHighlight]);
 
   // Recompute histogram/mask when selecting a different slice, toggling cropToScan, or switching threshold source
   useEffect(() => {
@@ -780,9 +801,8 @@ export const App: React.FC = () => {
         setLoadProgress({ done: idx + 1, total: acquisitions.length });
       }
 
-      const hasAnyUsableBf = loaded.some(
-        (s) => s.hasBfImage && !(s.detectedFrame === null && s.isDarkBfImage),
-      );
+      const missingBfCount = loaded.filter((s) => !sliceHasUsableBf(s)).length;
+      const hasAnyUsableBf = missingBfCount < loaded.length;
 
       if (!hasAnyUsableBf) {
         autoDismissedBfRef.current = true;
@@ -824,25 +844,23 @@ export const App: React.FC = () => {
           }
         }
 
-        setNoticeDialog({
-          title: 'Map View Only',
-          message: 'No brightfield image found, switching to map view only',
-          secondaryLabel: hasAnyBfFile ? 'Keep BF image' : undefined,
-          onSecondary: hasAnyBfFile
-            ? () => {
-                setNoticeDialog(null);
-                autoDismissedBfRef.current = false;
-                dismissBfRef.current = false;
-                setDismissBf(false);
-                setViewerParamMap(null);
-              }
-            : undefined,
-        });
-      } else if (autoDismissedBfRef.current) {
-        autoDismissedBfRef.current = false;
-        dismissBfRef.current = false;
-        setDismissBf(false);
-        setViewerParamMap(null);
+        skipNextSelectPulseRef.current = true;
+        triggerDismissBfHighlight();
+        showToast('No brightfield image found — switched to map view only');
+      } else {
+        if (autoDismissedBfRef.current) {
+          autoDismissedBfRef.current = false;
+          dismissBfRef.current = false;
+          setDismissBf(false);
+          setViewerParamMap(null);
+        }
+        if (missingBfCount > 0) {
+          skipNextSelectPulseRef.current = true;
+          triggerDismissBfHighlight();
+          showToast(
+            `${missingBfCount} of ${loaded.length} slice${loaded.length > 1 ? 's' : ''} have no brightfield image`,
+          );
+        }
       }
 
       setSlices(loaded);
@@ -1113,14 +1131,6 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (noticeDialog) {
-        if (e.key === 'Escape' || e.key === 'Enter') {
-          e.preventDefault();
-          setNoticeDialog(null);
-        }
-        return;
-      }
-
       if (e.key === 'F1' || (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey)) {
         if (!show3DModal && !spectrumCell) {
           e.preventDefault();
@@ -1194,7 +1204,6 @@ export const App: React.FC = () => {
     spectrumCell,
     showHelpModal,
     confirmDialog,
-    noticeDialog,
     isBusy,
   ]);
 
@@ -2117,6 +2126,7 @@ export const App: React.FC = () => {
         suffix: s.suffix,
         zAbs: s.zAbs,
         status: sliceMeta.get(s.id)?.status ?? 'background',
+        hasUsableBf: sliceHasUsableBf(s),
         stats: s.stats,
       })),
     [slices, sliceMeta],
@@ -2239,8 +2249,22 @@ export const App: React.FC = () => {
                       </div>
                       <div className="slice-meta mono">
                         <span>Z: {s.zAbs !== null ? `${s.zAbs.toFixed(1)} µm` : '—'}</span>
-                        <span>
-                          {m.flags.length > 0 ? `${m.flags.length} flag${m.flags.length > 1 ? 's' : ''}` : ''}
+                        <span className="slice-meta-right">
+                          {m.flags.length > 0 && (
+                            <span>{`${m.flags.length} flag${m.flags.length > 1 ? 's' : ''}`}</span>
+                          )}
+                          {!sliceHasUsableBf(s) && (
+                            <span
+                              className="pill pill-no-bf"
+                              title={
+                                !s.hasBfImage
+                                  ? 'No brightfield image file in this acquisition'
+                                  : 'Brightfield image is blank/dark with no yellow scan frame'
+                              }
+                            >
+                              No BF image
+                            </span>
+                          )}
                         </span>
                       </div>
                     </button>
@@ -2404,6 +2428,7 @@ export const App: React.FC = () => {
             brushRadius={brushRadius}
             cropToScan={cropToScan}
             dismissBf={dismissBf}
+            dismissBfHighlightKey={dismissBfHighlightKey}
             showMask={showMask}
             showRegions={showRegions}
             showCentres={showCentres}
@@ -2422,9 +2447,7 @@ export const App: React.FC = () => {
             colormap={colormap}
             regionOpacity={regionOpacity}
             isBusy={isBusy}
-            isModalOpen={Boolean(
-              show3DModal || spectrumCell || showHelpModal || confirmDialog || noticeDialog,
-            )}
+            isModalOpen={Boolean(show3DModal || spectrumCell || showHelpModal || confirmDialog)}
             onChangeRegionOpacity={setRegionOpacity}
             onSelectParamMap={setActiveViewerParamMap}
             onCloseParamMap={() => {
@@ -2785,52 +2808,6 @@ export const App: React.FC = () => {
               </button>
               <button type="button" className="danger" onClick={confirmDialog.onConfirm}>
                 {confirmDialog.confirmLabel}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {noticeDialog && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={noticeDialog.title}
-          onClick={() => setNoticeDialog(null)}
-        >
-          <div
-            className="panel"
-            style={{
-              width: 'min(420px, 92vw)',
-              padding: 16,
-              background: 'var(--bg-card)',
-              borderColor: 'var(--accent)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 12,
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ fontSize: 14, fontWeight: 600, color: '#e0f2fe' }}>
-              {noticeDialog.title}
-            </div>
-            <div style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>
-              {noticeDialog.message}
-            </div>
-            <div className="btn-row" style={{ justifyContent: 'flex-end' }}>
-              {noticeDialog.secondaryLabel && noticeDialog.onSecondary && (
-                <button type="button" onClick={noticeDialog.onSecondary}>
-                  {noticeDialog.secondaryLabel}
-                </button>
-              )}
-              <button
-                type="button"
-                className="primary"
-                autoFocus
-                onClick={() => setNoticeDialog(null)}
-              >
-                OK
               </button>
             </div>
           </div>

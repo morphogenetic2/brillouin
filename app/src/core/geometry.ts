@@ -295,11 +295,11 @@ export function buildInpaintedGrayscale(
 }
 
 export interface DarkBfThresholds {
-  /** Maximum mean grayscale intensity (0..255). Default 20. */
+  /** Maximum mean grayscale intensity (0..255). Default 45. */
   maxMean?: number;
-  /** Maximum 95th-percentile grayscale intensity (0..255). Default 30. */
+  /** Maximum 95th-percentile grayscale intensity (0..255). Default 55. */
   maxP95?: number;
-  /** Maximum 99th-percentile grayscale intensity (0..255). Default 45. */
+  /** Maximum 99th-percentile grayscale intensity (0..255). Default 65. */
   maxP99?: number;
 }
 
@@ -307,7 +307,7 @@ export interface DarkBfThresholds {
  * Returns true if an 8-bit grayscale brightfield image is fully black or very dark
  * (e.g. an uncaptured camera frame / closed shutter / dark noise only).
  * Uses mean together with 95th and 99th percentiles so a handful of hot pixels
- * or a small laser spot will not mask an otherwise black frame, while genuine
+ * or a small laser spot will not mask an otherwise dark frame, while genuine
  * dim or sparse brightfield images remain untouched.
  */
 export function isDarkBrightfieldImage(
@@ -317,9 +317,9 @@ export function isDarkBrightfieldImage(
   const n = gray.length;
   if (n === 0) return true;
 
-  const maxMean = thresholds?.maxMean ?? 20;
-  const maxP95 = thresholds?.maxP95 ?? 30;
-  const maxP99 = thresholds?.maxP99 ?? 45;
+  const maxMean = thresholds?.maxMean ?? 45;
+  const maxP95 = thresholds?.maxP95 ?? 55;
+  const maxP99 = thresholds?.maxP99 ?? 65;
 
   const hist = new Uint32Array(256);
   let sum = 0;

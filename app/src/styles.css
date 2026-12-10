@@ -259,6 +259,13 @@ label.check-row {
   border: 1px solid rgba(245, 158, 11, 0.5);
 }
 
+.pill-no-bf {
+  background: rgba(249, 115, 22, 0.22);
+  color: #fdba74;
+  border: 1px solid rgba(249, 115, 22, 0.55);
+  white-space: nowrap;
+}
+
 .flag-chip {
   display: inline-block;
   padding: 1px 5px;
@@ -283,7 +290,9 @@ label.check-row {
 .slice-item {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  align-items: stretch;
+  width: 100%;
+  gap: 4px;
   padding: 6px 8px;
   border-radius: 5px;
   background: var(--bg-card);
@@ -314,6 +323,7 @@ label.check-row {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  width: 100%;
 }
 
 .slice-name {
@@ -330,7 +340,15 @@ label.check-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 6px;
+  width: 100%;
+}
+
+.slice-meta-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
 }
 
 /* Progress bar */
@@ -356,6 +374,40 @@ label.check-row {
   gap: 10px;
   flex-wrap: wrap;
   margin-bottom: 8px;
+}
+
+.dismiss-bf-toggle {
+  padding: 2px 7px;
+  margin: -2px -4px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+@keyframes dismiss-bf-pulse {
+  0%,
+  100% {
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: 0 0 0 0 rgba(249, 115, 22, 0);
+  }
+  45% {
+    background-color: rgba(249, 115, 22, 0.24);
+    border-color: rgba(251, 146, 60, 0.9);
+    box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.32);
+  }
+}
+
+.dismiss-bf-toggle.dismiss-bf-highlight {
+  animation: dismiss-bf-pulse 0.8s ease-in-out 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dismiss-bf-toggle.dismiss-bf-highlight {
+    animation: none;
+    background-color: rgba(249, 115, 22, 0.22);
+    border-color: rgba(251, 146, 60, 0.85);
+  }
 }
 
 .viewer-stage {

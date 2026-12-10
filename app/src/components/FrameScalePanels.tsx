@@ -231,6 +231,7 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
         <div className="btn-row">
           <input
             type="number"
+            min={0}
             step="0.1"
             aria-label="Manual scale px/mm"
             placeholder="px/mm"
