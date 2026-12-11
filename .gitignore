@@ -7,6 +7,7 @@ testdata/
 # Test & debug outputs
 app/test-results/
 app/playwright-report/
+.cloudflare/
 *.log
 
 # OS & editor files
