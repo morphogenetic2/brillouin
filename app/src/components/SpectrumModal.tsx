@@ -134,8 +134,51 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
 
   // Reset zoom when switching X-axis units (GHz vs nm)
   useEffect(() => {
+    if (wheelCommitTimerRef.current !== null) {
+      window.clearTimeout(wheelCommitTimerRef.current);
+      wheelCommitTimerRef.current = null;
+    }
+    liveWheelRef.current = null;
     setZoomRange(null);
   }, [xAxisMode]);
+
+  const flushPendingWheelZoom = () => {
+    if (wheelCommitTimerRef.current !== null) {
+      window.clearTimeout(wheelCommitTimerRef.current);
+      wheelCommitTimerRef.current = null;
+    }
+    const lw = liveWheelRef.current;
+    if (lw) {
+      liveWheelRef.current = null;
+      setZoomRange(lw.liveRange);
+    }
+  };
+
+  const resetSpectrumZoom = () => {
+    if (wheelCommitTimerRef.current !== null) {
+      window.clearTimeout(wheelCommitTimerRef.current);
+      wheelCommitTimerRef.current = null;
+    }
+    if (axisRafRef.current !== null) {
+      window.cancelAnimationFrame(axisRafRef.current);
+      axisRafRef.current = null;
+    }
+    if (liveWheelRef.current) {
+      liveWheelRef.current = null;
+      curvesGroupRef.current?.removeAttribute('transform');
+      markersGroupRef.current?.removeAttribute('transform');
+      if (plotRef.current) {
+        const p = plotRef.current;
+        updateGridAndTicksDom({ x0: p.xMin, x1: p.xMax, y0: p.yLo, y1: p.yHi }, p.xAnchor);
+      }
+    }
+    setZoomRange(null);
+  };
+
+  const handleStepCell = (di: number, dj: number) => {
+    flushPendingWheelZoom();
+    onStep(di, dj);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -177,15 +220,19 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
 
       if (e.key === 'ArrowLeft' && canStep.left) {
         e.preventDefault();
+        flushPendingWheelZoom();
         onStep(-1, 0);
       } else if (e.key === 'ArrowRight' && canStep.right) {
         e.preventDefault();
+        flushPendingWheelZoom();
         onStep(1, 0);
       } else if (e.key === 'ArrowUp' && canStep.up) {
         e.preventDefault();
+        flushPendingWheelZoom();
         onStep(0, -1);
       } else if (e.key === 'ArrowDown' && canStep.down) {
         e.preventDefault();
+        flushPendingWheelZoom();
         onStep(0, 1);
       }
     };
@@ -771,13 +818,7 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
   };
 
   const openExportModal = () => {
-    if (wheelCommitTimerRef.current !== null) {
-      window.clearTimeout(wheelCommitTimerRef.current);
-      wheelCommitTimerRef.current = null;
-      if (liveWheelRef.current) {
-        setZoomRange(liveWheelRef.current.liveRange);
-      }
-    }
+    flushPendingWheelZoom();
     setExportError(null);
     setShowExportModal(true);
   };
@@ -922,7 +963,7 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
               className="small"
               disabled={!canStep.left}
               title="Previous column (←)"
-              onClick={() => onStep(-1, 0)}
+              onClick={() => handleStepCell(-1, 0)}
             >
               ←
             </button>
@@ -931,7 +972,7 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
               className="small"
               disabled={!canStep.up}
               title="Previous row (↑)"
-              onClick={() => onStep(0, -1)}
+              onClick={() => handleStepCell(0, -1)}
             >
               ↑
             </button>
@@ -940,7 +981,7 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
               className="small"
               disabled={!canStep.down}
               title="Next row (↓)"
-              onClick={() => onStep(0, 1)}
+              onClick={() => handleStepCell(0, 1)}
             >
               ↓
             </button>
@@ -949,7 +990,7 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
               className="small"
               disabled={!canStep.right}
               title="Next column (→)"
-              onClick={() => onStep(1, 0)}
+              onClick={() => handleStepCell(1, 0)}
             >
               →
             </button>
@@ -1024,17 +1065,18 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                     hideCrosshairDom();
                     if (!dragInteractionRef.current) setHoveredAxis(null);
                   }}
-                  onDoubleClick={() => setZoomRange(null)}
+                  onDoubleClick={resetSpectrumZoom}
                   onContextMenu={(e) => {
                     e.preventDefault();
+                    const isZoomed = zoomRange !== null || liveWheelRef.current !== null;
                     setCtxMenu({
                       x: e.clientX,
                       y: e.clientY,
                       items: [
                         {
                           label: 'Reset zoom',
-                          disabled: zoomRange === null,
-                          onClick: () => setZoomRange(null),
+                          disabled: !isZoomed,
+                          onClick: resetSpectrumZoom,
                         },
                         {
                           label:
@@ -1049,7 +1091,7 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                             ? 'Show full Y scale (include Rayleigh)'
                             : 'Zoom Y to Brillouin peaks',
                           onClick: () => {
-                            setZoomRange(null);
+                            resetSpectrumZoom();
                             setZoomToBrillouinY((v) => !v);
                           },
                         },

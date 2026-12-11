@@ -45,12 +45,38 @@ export interface Point {
   y: number;
 }
 
+export interface OpGridSpace {
+  originX: number;
+  originY: number;
+  cellStep: number;
+  mapOnly?: boolean;
+}
+
 export type MaskOp =
   | { type: 'threshold'; threshold: number; object: ObjectPolarity }
   | { type: 'mapThreshold'; param: ParameterKey; threshold: number; object: ObjectPolarity }
-  | { type: 'stroke'; points: Point[]; radius: number; value: 0 | 1; target?: MaskTarget }
-  | { type: 'polygon'; points: Point[]; value: 0 | 1; target?: MaskTarget }
-  | { type: 'lasso'; points: Point[]; value: 0 | 1; target?: MaskTarget }
+  | {
+      type: 'stroke';
+      points: Point[];
+      radius: number;
+      value: 0 | 1;
+      target?: MaskTarget;
+      space?: OpGridSpace;
+    }
+  | {
+      type: 'polygon';
+      points: Point[];
+      value: 0 | 1;
+      target?: MaskTarget;
+      space?: OpGridSpace;
+    }
+  | {
+      type: 'lasso';
+      points: Point[];
+      value: 0 | 1;
+      target?: MaskTarget;
+      space?: OpGridSpace;
+    }
   | { type: 'invert' }
   | { type: 'fillHoles' }
   | { type: 'removeSmall'; minAreaUm2: number };
@@ -211,9 +237,11 @@ export interface SessionSliceEntry {
   ops: MaskOp[];
   settings: SliceSettings;
   frame?: FrameRect;
+  manualPxPerMm?: number;
 }
 
 export interface SessionFile {
   version: 1;
+  dismissBf?: boolean;
   slices: Record<string, SessionSliceEntry>;
 }

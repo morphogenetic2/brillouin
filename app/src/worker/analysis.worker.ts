@@ -29,6 +29,7 @@ interface CachedSlice {
   width: number;
   height: number;
   inpaintedGray: Uint8Array;
+  hasUsableBf: boolean;
   N: number;
   nx: number;
   ny: number;
@@ -111,6 +112,7 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
           width: req.width,
           height: req.height,
           inpaintedGray: req.inpaintedGray,
+          hasUsableBf: req.hasUsableBf ?? true,
           N: req.N,
           nx: req.nx,
           ny: req.ny,
@@ -215,6 +217,7 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
           width: bfWidth,
           height: bfHeight,
           inpaintedGray,
+          hasUsableBf: hasBfImage && (!isDarkBfImage || detectedFrame !== null),
           N,
           nx,
           ny,
@@ -335,6 +338,11 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
         const effectivePxPerMm =
           mapOnlySpace && cached.stepMm > 0 ? mapOnlySpace.cellPx / cached.stepMm : req.pxPerMm;
 
+        const bfGeom =
+          req.frame && cached.hasUsableBf
+            ? buildGridGeometry(req.frame, cached.N, cached.nx, cached.ny, cached.width, cached.height)
+            : null;
+
         const geom = mapOnlySpace
           ? buildGridGeometry(
               mapOnlySpace.frame,
@@ -371,6 +379,16 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
                   fwhm: cached.fwhmMap,
                   amplitude: cached.amplitudeMap,
                 },
+                mapOnly: Boolean(mapOnlySpace),
+                bfFallback:
+                  mapOnlySpace && bfGeom
+                    ? {
+                        gray: cached.inpaintedGray,
+                        width: cached.width,
+                        height: cached.height,
+                        geom: bfGeom,
+                      }
+                    : null,
               }
             : null,
         );

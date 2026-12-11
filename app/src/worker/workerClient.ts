@@ -30,6 +30,7 @@ export interface HydrateSliceArgs {
   width: number;
   height: number;
   inpaintedGray: Uint8Array;
+  hasUsableBf?: boolean;
   N: number;
   nx: number;
   ny: number;
@@ -141,6 +142,7 @@ export class AnalysisWorkerClient {
         width: args.width,
         height: args.height,
         inpaintedGray: grayCopy,
+        hasUsableBf: args.hasUsableBf,
         N: args.N,
         nx: args.nx,
         ny: args.ny,

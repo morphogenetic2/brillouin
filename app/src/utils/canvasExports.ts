@@ -157,9 +157,20 @@ export async function exportOverlayPng(
   canvas.height = sh;
   const ctx = canvas.getContext('2d')!;
 
-  if (options.dismissBf && geom && options.paramData) {
+  if (options.dismissBf) {
     ctx.fillStyle = '#05080f';
     ctx.fillRect(0, 0, sw, sh);
+  } else {
+    const baseImg = ctx.createImageData(sw, sh);
+    for (let row = 0; row < sh; row++) {
+      const srcStart = ((sy + row) * width + sx) * 4;
+      const dstStart = row * sw * 4;
+      baseImg.data.set(bfRgba.subarray(srcStart, srcStart + sw * 4), dstStart);
+    }
+    ctx.putImageData(baseImg, 0, 0);
+  }
+
+  if (geom && options.paramData) {
     let minVal = options.paramRange ? options.paramRange.min : Number.POSITIVE_INFINITY;
     let maxVal = options.paramRange ? options.paramRange.max : Number.NEGATIVE_INFINITY;
     if (!options.paramRange) {
@@ -191,23 +202,26 @@ export async function exportOverlayPng(
         ctx.fillRect(x0, y0, geom.cellStep, geom.cellStep);
       }
     }
-    if (options.showMask && (foregroundMask || excludeMask)) {
+  }
+
+  if (options.showMask && (foregroundMask || excludeMask)) {
+    const expectedLen = width * height;
+    const fgValid = Boolean(foregroundMask && foregroundMask.length === expectedLen);
+    const exValid = Boolean(excludeMask && excludeMask.length === expectedLen);
+    if (fgValid || exValid) {
       const baseImg = ctx.getImageData(0, 0, sw, sh);
       const d = baseImg.data;
-      const expectedLen = width * height;
-      const fgValid = foregroundMask && foregroundMask.length === expectedLen;
-      const exValid = excludeMask && excludeMask.length === expectedLen;
       for (let row = 0; row < sh; row++) {
         const srcRow = (sy + row) * width + sx;
         const dstRow = row * sw;
         for (let col = 0; col < sw; col++) {
           const sIdx = srcRow + col;
           const p = (dstRow + col) * 4;
-          if (exValid && excludeMask[sIdx] === 1) {
+          if (exValid && excludeMask![sIdx] === 1) {
             d[p] = Math.round(d[p]! * 0.55 + 245 * 0.45);
             d[p + 1] = Math.round(d[p + 1]! * 0.55 + 158 * 0.45);
             d[p + 2] = Math.round(d[p + 2]! * 0.55 + 11 * 0.45);
-          } else if (fgValid && foregroundMask[sIdx] === 1) {
+          } else if (fgValid && foregroundMask![sIdx] === 1) {
             d[p] = Math.round(d[p]! * 0.55 + 34 * 0.45);
             d[p + 1] = Math.round(d[p + 1]! * 0.55 + 197 * 0.45);
             d[p + 2] = Math.round(d[p + 2]! * 0.55 + 94 * 0.45);
@@ -216,39 +230,11 @@ export async function exportOverlayPng(
       }
       ctx.putImageData(baseImg, 0, 0);
     }
-  } else {
-    const baseImg = ctx.createImageData(sw, sh);
-    for (let row = 0; row < sh; row++) {
-      const srcStart = ((sy + row) * width + sx) * 4;
-      const dstStart = row * sw * 4;
-      baseImg.data.set(bfRgba.subarray(srcStart, srcStart + sw * 4), dstStart);
-    }
-    if (options.showMask && (foregroundMask || excludeMask)) {
-      const d = baseImg.data;
-      for (let row = 0; row < sh; row++) {
-        const srcRow = (sy + row) * width + sx;
-        const dstRow = row * sw;
-        for (let col = 0; col < sw; col++) {
-          const sIdx = srcRow + col;
-          const p = (dstRow + col) * 4;
-          if (excludeMask && excludeMask[sIdx] === 1) {
-            d[p] = Math.round(d[p]! * 0.55 + 245 * 0.45);
-            d[p + 1] = Math.round(d[p + 1]! * 0.55 + 158 * 0.45);
-            d[p + 2] = Math.round(d[p + 2]! * 0.55 + 11 * 0.45);
-          } else if (foregroundMask && foregroundMask[sIdx] === 1) {
-            d[p] = Math.round(d[p]! * 0.55 + 34 * 0.45);
-            d[p + 1] = Math.round(d[p + 1]! * 0.55 + 197 * 0.45);
-            d[p + 2] = Math.round(d[p + 2]! * 0.55 + 94 * 0.45);
-          }
-        }
-      }
-    }
-    ctx.putImageData(baseImg, 0, 0);
   }
 
   if (geom && regions && options.showRegions) {
-    for (let j = 0; j < geom.N; j++) {
-      for (let i = 0; i < geom.N; i++) {
+    for (let j = 0; j < geom.ny; j++) {
+      for (let i = 0; i < geom.nx; i++) {
         const x0 = geom.interiorLeft + i * geom.cellStep - sx;
         const y0 = geom.interiorTop + j * geom.cellStep - sy;
         const code = regions[j * geom.N + i];
@@ -269,7 +255,7 @@ export async function exportOverlayPng(
         ctx.lineWidth = 1;
         ctx.strokeRect(x0, y0, geom.cellStep, geom.cellStep);
 
-        if (options.showCentres) {
+        if (options.showCentres && code !== RegionCode.NoData) {
           ctx.fillStyle = '#f8fafc';
           ctx.beginPath();
           ctx.arc(x0 + geom.cellStep / 2, y0 + geom.cellStep / 2, 1.5, 0, Math.PI * 2);

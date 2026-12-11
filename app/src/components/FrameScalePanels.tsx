@@ -6,6 +6,7 @@ interface FrameScalePanelsProps {
   detectedFrame: FrameRect | null;
   hasBfImage?: boolean;
   isDarkBfImage?: boolean;
+  mapOnly?: boolean;
   fitCenterX: number | null;
   fitCenterY: number | null;
   N: number;
@@ -28,6 +29,7 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
   detectedFrame,
   hasBfImage = true,
   isDarkBfImage = false,
+  mapOnly = false,
   fitCenterX,
   fitCenterY,
   N,
@@ -115,20 +117,27 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
       <div className="panel">
         <div className="panel-title">
           <span>Frame</span>
-          {frame && (
+          {!mapOnly && frame && (
             <span className="mono muted">
               {frame.right - frame.left}×{frame.bottom - frame.top} px
             </span>
           )}
         </div>
-        {!detectedFrame && frame && (
+        {mapOnly ? (
           <div className="muted" style={{ fontSize: 11, marginBottom: 6 }}>
             {!hasBfImage
-              ? 'No brightfield image — auto-placed at fit centre.'
-              : isDarkBfImage
-                ? 'Brightfield image is blank/dark with no yellow frame — switched to map-only mode.'
-                : 'No yellow frame detected — auto-placed at fit centre.'}
+              ? 'No brightfield image — operating in map-only mode (scan grid sized directly from map dimensions).'
+              : isDarkBfImage && !detectedFrame
+                ? 'Brightfield image is blank/dark with no yellow frame — operating in map-only mode.'
+                : 'Map-only mode active ("Show BF image" is off) — brightfield frame & px/mm scale are bypassed.'}
           </div>
+        ) : (
+          !detectedFrame &&
+          frame && (
+            <div className="muted" style={{ fontSize: 11, marginBottom: 6 }}>
+              No yellow frame detected — auto-placed at fit centre.
+            </div>
+          )
         )}
 
         {(['left', 'top', 'right'] as const).map((edge) => (
@@ -140,7 +149,7 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
               <button
                 type="button"
                 className="small"
-                disabled={disabled || !frame}
+                disabled={disabled || mapOnly || !frame}
                 onClick={() => nudge(edge, -1)}
               >
                 −1
@@ -149,7 +158,7 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
                 type="number"
                 aria-label={`Frame ${edge}`}
                 value={edgeDrafts[edge]}
-                disabled={disabled}
+                disabled={disabled || mapOnly}
                 onChange={(e) => {
                   const raw = e.target.value;
                   setEdgeDrafts((prev) => ({ ...prev, [edge]: raw }));
@@ -168,7 +177,7 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
               <button
                 type="button"
                 className="small"
-                disabled={disabled || !frame}
+                disabled={disabled || mapOnly || !frame}
                 onClick={() => nudge(edge, 1)}
               >
                 +1
@@ -178,14 +187,14 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
         ))}
         <div className="frame-row muted">
           <span>Bottom (derived)</span>
-          <span className="mono">{frame ? frame.bottom : '—'}</span>
+          <span className="mono">{!mapOnly && frame ? frame.bottom : '—'}</span>
         </div>
 
         <div className="btn-row" style={{ marginTop: 8 }}>
           <button
             type="button"
             className="small"
-            disabled={disabled || fitCenterX === null || fitCenterY === null}
+            disabled={disabled || mapOnly || fitCenterX === null || fitCenterY === null}
             onClick={onPlaceAtFitCentre}
           >
             Place at fit centre
@@ -193,7 +202,7 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
           <button
             type="button"
             className="small"
-            disabled={disabled || !detectedFrame}
+            disabled={disabled || mapOnly || !detectedFrame}
             onClick={onResetFrame}
           >
             Reset frame
@@ -205,7 +214,7 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
       <div className="panel">
         <div className="panel-title">
           <span>Image Scale</span>
-          <span className="mono muted">{scaleInfo.source}</span>
+          <span className="mono muted">{mapOnly ? 'map step' : scaleInfo.source}</span>
         </div>
 
         {scaleInfo.panelCropRgba ? (
@@ -236,14 +245,19 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
             aria-label="Manual scale px/mm"
             placeholder="px/mm"
             value={manualInput}
-            disabled={disabled}
+            disabled={disabled || mapOnly}
             onChange={(e) => setManualInput(e.target.value)}
             style={{ width: 96 }}
           />
           <button
             type="button"
             className="small"
-            disabled={disabled || !Number.isFinite(Number(manualInput)) || Number(manualInput) <= 0}
+            disabled={
+              disabled ||
+              mapOnly ||
+              !Number.isFinite(Number(manualInput)) ||
+              Number(manualInput) <= 0
+            }
             onClick={() => onSetManualScale(Number(manualInput))}
           >
             Set px/mm

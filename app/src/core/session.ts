@@ -2,6 +2,7 @@ import {
   DEFAULT_SLICE_SETTINGS,
   type FrameRect,
   type MaskOp,
+  type OpGridSpace,
   type Point,
   type SessionFile,
   type SessionSliceEntry,
@@ -10,6 +11,23 @@ import {
 
 function isFiniteNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
+}
+
+function validateOpSpace(raw: unknown): OpGridSpace | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const s = raw as Record<string, unknown>;
+  if (
+    !isFiniteNumber(s.originX) ||
+    !isFiniteNumber(s.originY) ||
+    !isFiniteNumber(s.cellStep) ||
+    s.cellStep <= 0
+  ) {
+    return null;
+  }
+  if (s.mapOnly !== undefined && typeof s.mapOnly !== 'boolean') return null;
+  return s.mapOnly !== undefined
+    ? { originX: s.originX, originY: s.originY, cellStep: s.cellStep, mapOnly: s.mapOnly }
+    : { originX: s.originX, originY: s.originY, cellStep: s.cellStep };
 }
 
 function validatePoints(raw: unknown): Point[] | null {
@@ -50,9 +68,16 @@ function validateOp(raw: unknown): MaskOp | null {
             ? obj.target
             : null;
       if (target === null) return null;
-      return target
-        ? { type: 'stroke', points, radius: obj.radius, value: obj.value, target }
-        : { type: 'stroke', points, radius: obj.radius, value: obj.value };
+      const space = obj.space === undefined ? undefined : validateOpSpace(obj.space);
+      if (space === null) return null;
+      return {
+        type: 'stroke',
+        points,
+        radius: obj.radius,
+        value: obj.value,
+        ...(target ? { target } : {}),
+        ...(space ? { space } : {}),
+      };
     }
     case 'polygon':
     case 'lasso': {
@@ -66,9 +91,15 @@ function validateOp(raw: unknown): MaskOp | null {
             ? obj.target
             : null;
       if (target === null) return null;
-      return target
-        ? { type: obj.type, points, value: obj.value, target }
-        : { type: obj.type, points, value: obj.value };
+      const space = obj.space === undefined ? undefined : validateOpSpace(obj.space);
+      if (space === null) return null;
+      return {
+        type: obj.type,
+        points,
+        value: obj.value,
+        ...(target ? { target } : {}),
+        ...(space ? { space } : {}),
+      };
     }
     case 'invert':
       return { type: 'invert' };
@@ -142,8 +173,15 @@ function validateFrame(raw: unknown): FrameRect | null {
   };
 }
 
-export function serializeSession(slices: Record<string, SessionSliceEntry>): string {
-  const payload: SessionFile = { version: 1, slices };
+export function serializeSession(
+  slices: Record<string, SessionSliceEntry>,
+  options?: { dismissBf?: boolean },
+): string {
+  const payload: SessionFile = {
+    version: 1,
+    ...(options?.dismissBf !== undefined ? { dismissBf: options.dismissBf } : {}),
+    slices,
+  };
   return JSON.stringify(payload, null, 2);
 }
 
@@ -162,6 +200,10 @@ export function parseSession(jsonText: string): SessionFile {
   const root = parsed as Record<string, unknown>;
   if (root.version !== 1) {
     throw new Error(`Unsupported session version: ${String(root.version)}`);
+  }
+
+  if (root.dismissBf !== undefined && typeof root.dismissBf !== 'boolean') {
+    throw new Error('Malformed session file: dismissBf must be a boolean');
   }
 
   if (!root.slices || typeof root.slices !== 'object' || Array.isArray(root.slices)) {
@@ -200,8 +242,25 @@ export function parseSession(jsonText: string): SessionFile {
       frame = validFrame;
     }
 
-    outSlices[id] = frame ? { ops, settings, frame } : { ops, settings };
+    let manualPxPerMm: number | undefined;
+    if (entry.manualPxPerMm !== undefined) {
+      if (!isFiniteNumber(entry.manualPxPerMm) || entry.manualPxPerMm <= 0) {
+        throw new Error(`Malformed manualPxPerMm in slice "${id}"`);
+      }
+      manualPxPerMm = entry.manualPxPerMm;
+    }
+
+    outSlices[id] = {
+      ops,
+      settings,
+      ...(frame ? { frame } : {}),
+      ...(manualPxPerMm !== undefined ? { manualPxPerMm } : {}),
+    };
   }
 
-  return { version: 1, slices: outSlices };
+  return {
+    version: 1,
+    ...(typeof root.dismissBf === 'boolean' ? { dismissBf: root.dismissBf } : {}),
+    slices: outSlices,
+  };
 }

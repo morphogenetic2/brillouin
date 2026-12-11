@@ -3,6 +3,7 @@ import type {
   GridGeometry,
   MaskOp,
   ObjectPolarity,
+  OpGridSpace,
   ParameterKey,
   Point,
   ThresholdSource,
@@ -16,9 +17,108 @@ export interface HistogramResult {
   maxVal: number;
 }
 
+export interface BfReplayFallback {
+  gray: Uint8Array;
+  width: number;
+  height: number;
+  geom: GridGeometry;
+}
+
 export interface MapReplayContext {
   geom: GridGeometry;
   maps: Record<ParameterKey, Float64Array>;
+  mapOnly?: boolean;
+  bfFallback?: BfReplayFallback | null;
+}
+
+export function gridSpaceFromGeom(geom: GridGeometry, mapOnly: boolean): OpGridSpace {
+  return {
+    originX: geom.interiorLeft,
+    originY: geom.interiorTop,
+    cellStep: geom.cellStep,
+    mapOnly,
+  };
+}
+
+function remapPointsBetweenSpaces(
+  points: readonly Point[],
+  src: OpGridSpace,
+  dst: OpGridSpace,
+): Point[] {
+  if (!(src.cellStep > 0) || !(dst.cellStep > 0)) return points.slice();
+  const scale = dst.cellStep / src.cellStep;
+  if (
+    Math.abs(scale - 1) < 1e-9 &&
+    Math.abs(src.originX - dst.originX) < 1e-9 &&
+    Math.abs(src.originY - dst.originY) < 1e-9
+  ) {
+    return points.map((p) => ({ x: p.x, y: p.y }));
+  }
+  return points.map((p) => ({
+    x: dst.originX + (p.x - src.originX) * scale,
+    y: dst.originY + (p.y - src.originY) * scale,
+  }));
+}
+
+/**
+ * Remaps spatial MaskOps (stroke, polygon, lasso) from a source slice's grid space
+ * into a destination slice's grid space (e.g. when copying a mask across slices or
+ * across BF <-> map-only slices in a mixed stack).
+ */
+export function remapMaskOpsToSpace(
+  ops: readonly MaskOp[],
+  defaultSrcSpace: OpGridSpace | null,
+  dstSpace: OpGridSpace | null,
+  dstHasUsableBf = true,
+): { ops: MaskOp[]; droppedBfThreshold: boolean } {
+  let droppedBfThreshold = false;
+  const out: MaskOp[] = [];
+
+  for (const op of ops) {
+    if (op.type === 'threshold' && !dstHasUsableBf) {
+      droppedBfThreshold = true;
+      continue;
+    }
+    if (op.type === 'stroke') {
+      const src = op.space ?? defaultSrcSpace;
+      if (src && dstSpace && src.cellStep > 0 && dstSpace.cellStep > 0) {
+        const scale = dstSpace.cellStep / src.cellStep;
+        out.push({
+          ...op,
+          points: remapPointsBetweenSpaces(op.points, src, dstSpace),
+          radius: Math.max(0.5, op.radius * scale),
+          space: { ...dstSpace },
+        });
+      } else {
+        out.push({
+          ...op,
+          points: op.points.map((p) => ({ x: p.x, y: p.y })),
+          ...(op.space ? { space: { ...op.space } } : {}),
+        });
+      }
+      continue;
+    }
+    if (op.type === 'polygon' || op.type === 'lasso') {
+      const src = op.space ?? defaultSrcSpace;
+      if (src && dstSpace && src.cellStep > 0 && dstSpace.cellStep > 0) {
+        out.push({
+          ...op,
+          points: remapPointsBetweenSpaces(op.points, src, dstSpace),
+          space: { ...dstSpace },
+        });
+      } else {
+        out.push({
+          ...op,
+          points: op.points.map((p) => ({ x: p.x, y: p.y })),
+          ...(op.space ? { space: { ...op.space } } : {}),
+        });
+      }
+      continue;
+    }
+    out.push({ ...op });
+  }
+
+  return { ops: out, droppedBfThreshold };
 }
 
 /**
@@ -518,10 +618,55 @@ export function replayMaskOps(
   const exMask = new Uint8Array(total);
   let hasManualExclude = false;
 
+  const targetMapOnly = Boolean(mapCtx?.mapOnly);
+  const dstSpace: OpGridSpace | null = mapCtx
+    ? gridSpaceFromGeom(mapCtx.geom, targetMapOnly)
+    : null;
+
+  const resolveOpGeometry = (opSpace?: OpGridSpace) => {
+    if (!opSpace || !dstSpace || Boolean(opSpace.mapOnly) === targetMapOnly) {
+      return null;
+    }
+    // When replaying a BF-drawn op in map-only mode, prefer the slice's live BF grid
+    // geometry (so any post-draw frame nudges are respected) before falling back to opSpace.
+    const src: OpGridSpace =
+      !opSpace.mapOnly && targetMapOnly && mapCtx?.bfFallback
+        ? gridSpaceFromGeom(mapCtx.bfFallback.geom, false)
+        : opSpace;
+    if (!(src.cellStep > 0) || !(dstSpace.cellStep > 0)) return null;
+    return { src, dst: dstSpace, scale: dstSpace.cellStep / src.cellStep };
+  };
+
   for (const op of ops) {
     switch (op.type) {
       case 'threshold': {
         const t = op.threshold;
+        if (targetMapOnly) {
+          fgMask.fill(0);
+          const bf = mapCtx?.bfFallback;
+          if (bf && mapCtx && mapCtx.geom.cellStep > 0 && bf.geom.cellStep > 0) {
+            const scale = bf.geom.cellStep / mapCtx.geom.cellStep;
+            for (let y = 0; y < height; y++) {
+              const by = Math.round(
+                bf.geom.interiorTop + (y + 0.5 - mapCtx.geom.interiorTop) * scale - 0.5,
+              );
+              if (by < 0 || by >= bf.height) continue;
+              const bfRow = by * bf.width;
+              const dstRow = y * width;
+              for (let x = 0; x < width; x++) {
+                const bx = Math.round(
+                  bf.geom.interiorLeft + (x + 0.5 - mapCtx.geom.interiorLeft) * scale - 0.5,
+                );
+                if (bx < 0 || bx >= bf.width) continue;
+                const dstIdx = dstRow + x;
+                if (hasManualExclude && exMask[dstIdx] === 1) continue;
+                const gv = bf.gray[bfRow + bx]!;
+                fgMask[dstIdx] = (op.object === 'dark' ? gv <= t : gv >= t) ? 1 : 0;
+              }
+            }
+          }
+          break;
+        }
         if (op.object === 'dark') {
           for (let i = 0; i < total; i++) {
             fgMask[i] = (!hasManualExclude || exMask[i] === 0) && gray[i]! <= t ? 1 : 0;
@@ -569,38 +714,43 @@ export function replayMaskOps(
         break;
       }
       case 'stroke': {
+        const remap = resolveOpGeometry(op.space);
+        const pts = remap ? remapPointsBetweenSpaces(op.points, remap.src, remap.dst) : op.points;
+        const rad = remap ? Math.max(0.5, op.radius * remap.scale) : op.radius;
         if (op.target === 'excluded') {
           if (op.value === 1) {
             hasManualExclude = true;
-            applyStroke(exMask, width, height, op.points, op.radius, 1);
-            applyStroke(fgMask, width, height, op.points, op.radius, 0);
+            applyStroke(exMask, width, height, pts, rad, 1);
+            applyStroke(fgMask, width, height, pts, rad, 0);
           } else {
-            applyStroke(exMask, width, height, op.points, op.radius, 0);
+            applyStroke(exMask, width, height, pts, rad, 0);
           }
         } else {
           // Painting or erasing foreground also clears any excluded pixels underneath
-          applyStroke(fgMask, width, height, op.points, op.radius, op.value);
+          applyStroke(fgMask, width, height, pts, rad, op.value);
           if (hasManualExclude) {
-            applyStroke(exMask, width, height, op.points, op.radius, 0);
+            applyStroke(exMask, width, height, pts, rad, 0);
           }
         }
         break;
       }
       case 'polygon':
       case 'lasso': {
+        const remap = resolveOpGeometry(op.space);
+        const pts = remap ? remapPointsBetweenSpaces(op.points, remap.src, remap.dst) : op.points;
         if (op.target === 'excluded') {
           if (op.value === 1) {
             hasManualExclude = true;
-            applyPolygon(exMask, width, height, op.points, 1);
-            applyPolygon(fgMask, width, height, op.points, 0);
+            applyPolygon(exMask, width, height, pts, 1);
+            applyPolygon(fgMask, width, height, pts, 0);
           } else {
-            applyPolygon(exMask, width, height, op.points, 0);
+            applyPolygon(exMask, width, height, pts, 0);
           }
         } else {
           // Painting or erasing foreground also clears any excluded pixels underneath
-          applyPolygon(fgMask, width, height, op.points, op.value);
+          applyPolygon(fgMask, width, height, pts, op.value);
           if (hasManualExclude) {
-            applyPolygon(exMask, width, height, op.points, 0);
+            applyPolygon(exMask, width, height, pts, 0);
           }
         }
         break;

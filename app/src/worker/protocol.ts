@@ -52,6 +52,7 @@ export type WorkerRequest =
       width: number;
       height: number;
       inpaintedGray: Uint8Array;
+      hasUsableBf?: boolean;
       N: number;
       nx: number;
       ny: number;

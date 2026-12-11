@@ -34,6 +34,8 @@ import {
   computeMapHistogramAndOtsu,
   getLastThreshold,
   getLastThresholdForSource,
+  gridSpaceFromGeom,
+  remapMaskOpsToSpace,
   replayMaskOps,
   updateLastThresholdPolarity,
   upsertMapThresholdOp,
@@ -1210,5 +1212,130 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
     // Peak maximum near centerGHz = 6.2 is ~baseline + amplitude = 210
     const maxY = Math.max(...Array.from(sampled.ys));
     expect(maxY).toBeCloseTo(210, 0);
+  });
+
+  it('remaps spatial mask ops across BF <-> map-only coordinate spaces and persists extended session fields', () => {
+    // BF space: 200x200 image, yellow frame at [50..90] -> interiorLeft=51, interiorTop=51, interiorSize=39, N=4
+    const N = 4;
+    const bfWidth = 200;
+    const bfHeight = 200;
+    const bfFrame = { left: 50, top: 50, right: 91, bottom: 91 }; // interior = 40 px => cellStep = 10
+    const bfGeom = buildGridGeometry(bfFrame, N, N, N, bfWidth, bfHeight);
+    expect(bfGeom.cellStep).toBe(10);
+
+    // Dark 2x2 central cells (i=1..2, j=1..2) in BF grayscale + manual polygon drawn over cell (0,0) in BF space
+    const bfGray = new Uint8Array(bfWidth * bfHeight).fill(200);
+    for (let y = 61; y < 81; y++) {
+      for (let x = 61; x < 81; x++) {
+        bfGray[y * bfWidth + x] = 40;
+      }
+    }
+    const bfSpace = gridSpaceFromGeom(bfGeom, false);
+    const opsInBf: MaskOp[] = [
+      { type: 'threshold', threshold: 100, object: 'dark' },
+      {
+        type: 'polygon',
+        value: 1,
+        target: 'foreground',
+        space: bfSpace,
+        points: [
+          { x: 51, y: 51 },
+          { x: 61, y: 51 },
+          { x: 61, y: 61 },
+          { x: 51, y: 61 },
+        ],
+      },
+    ];
+
+    const dummyMaps = {
+      shift: new Float64Array(16).fill(6.2),
+      fwhm: new Float64Array(16).fill(0.8),
+      amplitude: new Float64Array(16).fill(1000),
+    };
+
+    const bfReplay = replayMaskOps(bfGray, bfWidth, bfHeight, opsInBf, 1000, {
+      geom: bfGeom,
+      maps: dummyMaps,
+      mapOnly: false,
+    });
+    const bfReg = classifyCells(
+      computeCellCoverage(bfReplay.foregroundMask, bfWidth, bfHeight, bfGeom),
+      bfGeom,
+      DEFAULT_SLICE_SETTINGS,
+    );
+    expect(bfReg[0 * N + 0]).toBe(RegionCode.Foreground);
+    expect(bfReg[1 * N + 1]).toBe(RegionCode.Foreground);
+    expect(bfReg[0 * N + 3]).toBe(RegionCode.Background);
+
+    // Toggling off "Show BF image" replays the exact same cell classification in map-only space
+    const mapSpace = buildMapOnlySpace(N);
+    const mapGeom = buildGridGeometry(
+      mapSpace.frame,
+      N,
+      N,
+      N,
+      mapSpace.width,
+      mapSpace.height,
+    );
+    const mapReplay = replayMaskOps(
+      new Uint8Array(mapSpace.width * mapSpace.height),
+      mapSpace.width,
+      mapSpace.height,
+      opsInBf,
+      null,
+      {
+        geom: mapGeom,
+        maps: dummyMaps,
+        mapOnly: true,
+        bfFallback: { gray: bfGray, width: bfWidth, height: bfHeight, geom: bfGeom },
+      },
+    );
+    const mapReg = classifyCells(
+      computeCellCoverage(mapReplay.foregroundMask, mapSpace.width, mapSpace.height, mapGeom),
+      mapGeom,
+      DEFAULT_SLICE_SETTINGS,
+    );
+    expect(Array.from(mapReg)).toEqual(Array.from(bfReg));
+
+    // Copying ops from a BF slice onto a "No BF image" slice drops un-replayable BF threshold & remaps polygons
+    const copied = remapMaskOpsToSpace(
+      opsInBf,
+      bfSpace,
+      gridSpaceFromGeom(mapGeom, true),
+      false,
+    );
+    expect(copied.droppedBfThreshold).toBe(true);
+    expect(copied.ops).toHaveLength(1);
+    const copiedReplay = replayMaskOps(
+      new Uint8Array(mapSpace.width * mapSpace.height),
+      mapSpace.width,
+      mapSpace.height,
+      copied.ops,
+      null,
+      { geom: mapGeom, maps: dummyMaps, mapOnly: true },
+    );
+    const copiedReg = classifyCells(
+      computeCellCoverage(copiedReplay.foregroundMask, mapSpace.width, mapSpace.height, mapGeom),
+      mapGeom,
+      DEFAULT_SLICE_SETTINGS,
+    );
+    expect(copiedReg[0 * N + 0]).toBe(RegionCode.Foreground);
+    expect(copiedReg[1 * N + 1]).toBe(RegionCode.Background);
+
+    // Session JSON round-trips dismissBf, manualPxPerMm, and op.space cleanly
+    const sessionText = serializeSession(
+      {
+        s1: {
+          ops: opsInBf,
+          settings: DEFAULT_SLICE_SETTINGS,
+          manualPxPerMm: 3125.5,
+        },
+      },
+      { dismissBf: true },
+    );
+    const restored = parseSession(sessionText);
+    expect(restored.dismissBf).toBe(true);
+    expect(restored.slices.s1?.manualPxPerMm).toBeCloseTo(3125.5, 5);
+    expect(restored.slices.s1?.ops).toEqual(opsInBf);
   });
 });
