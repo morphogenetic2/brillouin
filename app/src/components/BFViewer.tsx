@@ -121,6 +121,7 @@ interface BFViewerProps {
   brushRadius: number;
   cropToScan: boolean;
   dismissBf: boolean;
+  canShowBf?: boolean;
   dismissBfHighlightKey?: number;
   showMask: boolean;
   showRegions: boolean;
@@ -169,6 +170,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   brushRadius,
   cropToScan,
   dismissBf,
+  canShowBf = true,
   dismissBfHighlightKey = 0,
   showMask,
   showRegions,
@@ -1244,10 +1246,20 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         <label
           ref={dismissBfLabelRef}
           className="check-row dismiss-bf-toggle"
-          title="Map-only mode: dismiss the brightfield image and display/segment Brillouin maps at full uncropped resolution"
+          style={{ opacity: canShowBf ? 1 : 0.5 }}
+          title={
+            canShowBf
+              ? 'Show the brightfield reference image (uncheck for full-resolution map-only mode)'
+              : 'No suitable brightfield image available for this slice (map-only mode active)'
+          }
         >
-          <input type="checkbox" checked={dismissBf} onChange={onToggleDismissBf} />
-          Dismiss BF image
+          <input
+            type="checkbox"
+            checked={!dismissBf && canShowBf}
+            disabled={!canShowBf}
+            onChange={onToggleDismissBf}
+          />
+          Show BF image
         </label>
         <label
           className="check-row"

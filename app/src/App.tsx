@@ -359,15 +359,39 @@ export const App: React.FC = () => {
     },
     [selectSingleSlice],
   );
+  const selectedSlice = useMemo(
+    () => slices.find((s) => s.id === selectedId) ?? null,
+    [slices, selectedId],
+  );
+
   const cropToScanRef = useRef(cropToScan);
   cropToScanRef.current = cropToScan;
   const dismissBfRef = useRef(dismissBf);
   dismissBfRef.current = dismissBf;
-  const autoDismissedBfRef = useRef(false);
-  const effectiveViewerParamMap: ParameterKey | null = dismissBf
+
+  const isSliceMapOnly = useCallback(
+    (
+      slice:
+        | { hasBfImage: boolean; detectedFrame: FrameRect | null; isDarkBfImage: boolean }
+        | null
+        | undefined,
+      userHideBf: boolean,
+    ): boolean => {
+      if (!slice) return userHideBf;
+      return userHideBf || !sliceHasUsableBf(slice);
+    },
+    [],
+  );
+
+  const selectedHasUsableBf = selectedSlice ? sliceHasUsableBf(selectedSlice) : false;
+  const selectedMapOnly = selectedSlice ? dismissBf || !selectedHasUsableBf : dismissBf;
+  const selectedMapOnlyRef = useRef(selectedMapOnly);
+  selectedMapOnlyRef.current = selectedMapOnly;
+
+  const effectiveViewerParamMap: ParameterKey | null = selectedMapOnly
     ? (viewerParamMap ?? 'shift')
     : viewerParamMap;
-  const thresholdSource: ThresholdSource = dismissBf
+  const thresholdSource: ThresholdSource = selectedMapOnly
     ? (viewerParamMap ?? 'shift')
     : viewerParamMap && !forceSegmentBrightfield
       ? viewerParamMap
@@ -384,7 +408,7 @@ export const App: React.FC = () => {
 
   const toggleViewerParamMap = useCallback((param: ParameterKey) => {
     setViewerParamMap((cur) => {
-      if (dismissBfRef.current) {
+      if (selectedMapOnlyRef.current) {
         setForceSegmentBrightfield(false);
         return param;
       }
@@ -397,17 +421,19 @@ export const App: React.FC = () => {
   }, []);
 
   const handleToggleDismissBf = useCallback(() => {
-    autoDismissedBfRef.current = false;
+    if (!selectedSlice || !sliceHasUsableBf(selectedSlice)) return;
     setDismissBf((prev) => {
       const next = !prev;
       dismissBfRef.current = next;
       if (next) {
         setViewerParamMap((cur) => cur ?? 'shift');
         setForceSegmentBrightfield(false);
+      } else {
+        setViewerParamMap(null);
       }
       return next;
     });
-  }, []);
+  }, [selectedSlice]);
   const dragBaseOpsRef = useRef<MaskOp[] | null>(null);
   const previewInFlightRef = useRef(false);
   const pendingPreviewRef = useRef<{
@@ -430,11 +456,6 @@ export const App: React.FC = () => {
 
   // Enable hover mouse-wheel value stepping on dropdowns and numeric textboxes
   useEffect(() => installHoverWheelControls(), []);
-
-  const selectedSlice = useMemo(
-    () => slices.find((s) => s.id === selectedId) ?? null,
-    [slices, selectedId],
-  );
 
   const selectedIndex = useMemo(
     () => (selectedId ? slices.findIndex((s) => s.id === selectedId) : -1),
@@ -508,6 +529,8 @@ export const App: React.FC = () => {
       updateSliceById(sliceId, (s) => ({ ...s, analyzing: true, lastError: null }));
       try {
         await ensureSliceHydrated(sliceId);
+        const sliceObj = slicesRef.current.find((s) => s.id === sliceId);
+        const sliceMapOnly = isSliceMapOnly(sliceObj, dismissBfRef.current);
         const res = await workerRef.current!.analyzeSlice({
           sliceId,
           frame,
@@ -515,9 +538,13 @@ export const App: React.FC = () => {
           settings,
           pxPerMm,
           cropHistogram: cropHist,
-          histogramSource: thresholdSourceRef.current,
+          histogramSource: sliceMapOnly
+            ? thresholdSourceRef.current === 'brightfield'
+              ? 'shift'
+              : thresholdSourceRef.current
+            : thresholdSourceRef.current,
           returnMasks,
-          mapOnly: dismissBfRef.current,
+          mapOnly: sliceMapOnly,
         });
         if (!res) return; // coalesced / superseded
         updateSliceById(sliceId, (s) => ({
@@ -625,20 +652,10 @@ export const App: React.FC = () => {
       await workerRef.current!.clearAll();
       const loaded: SliceRecord[] = [];
       let prevScale: number | null = null;
-      const hasAnyBfFile = acquisitions.some((a) => Boolean(a.files.bfImage));
-      // If a previous folder auto-enabled map-only mode due to missing/dark BF,
-      // don't keep it forced on when loading a new folder that has BF files.
-      let useMapOnly = !hasAnyBfFile
-        ? true
-        : autoDismissedBfRef.current
-          ? false
-          : dismissBfRef.current;
-      if (!hasAnyBfFile) {
-        autoDismissedBfRef.current = true;
-        dismissBfRef.current = true;
-        setDismissBf(true);
-        setActiveViewerParamMap('shift');
-      }
+      // Default to showing BF whenever a slice has a suitable brightfield image
+      dismissBfRef.current = false;
+      setDismissBf(false);
+      setViewerParamMap(null);
 
       for (let idx = 0; idx < acquisitions.length; idx++) {
         const acq: DiscoveredAcquisition = acquisitions[idx]!;
@@ -664,15 +681,7 @@ export const App: React.FC = () => {
           frontPanelBmpBuffer: fpBuf,
         });
 
-        const sliceHasUsableBf =
-          payload.hasBfImage && !(payload.detectedFrame === null && payload.isDarkBfImage);
-        if (acquisitions.length === 1 && !sliceHasUsableBf && !useMapOnly) {
-          useMapOnly = true;
-          autoDismissedBfRef.current = true;
-          dismissBfRef.current = true;
-          setDismissBf(true);
-          setActiveViewerParamMap('shift');
-        }
+        const sliceMapOnly = !sliceHasUsableBf(payload);
 
         let effectivePxPerMm: number | null = null;
         let source: ScaleInfo['source'] = 'missing';
@@ -705,13 +714,9 @@ export const App: React.FC = () => {
           settings: { ...DEFAULT_SLICE_SETTINGS },
           pxPerMm: effectivePxPerMm,
           cropHistogram: cropToScanRef.current,
-          histogramSource: useMapOnly
-            ? thresholdSourceRef.current === 'brightfield'
-              ? 'shift'
-              : thresholdSourceRef.current
-            : thresholdSourceRef.current,
+          histogramSource: sliceMapOnly ? 'shift' : 'brightfield',
           returnMasks: idx === 0,
-          mapOnly: useMapOnly,
+          mapOnly: sliceMapOnly,
         });
 
         loaded.push({
@@ -807,65 +812,17 @@ export const App: React.FC = () => {
       }
 
       const missingBfCount = loaded.filter((s) => !sliceHasUsableBf(s)).length;
-      const hasAnyUsableBf = missingBfCount < loaded.length;
 
-      if (!hasAnyUsableBf) {
-        autoDismissedBfRef.current = true;
-        dismissBfRef.current = true;
-        setDismissBf(true);
-        setViewerParamMap((cur) => cur ?? 'shift');
-        setForceSegmentBrightfield(false);
-
-        if (!useMapOnly) {
-          const mapOnlyHistSource: ThresholdSource =
-            thresholdSourceRef.current === 'brightfield' ? 'shift' : thresholdSourceRef.current;
-          for (let i = 0; i < loaded.length; i++) {
-            const s = loaded[i]!;
-            const mapOnlyAnalysis = await workerRef.current!.analyzeSlice({
-              sliceId: s.id,
-              frame: s.frame,
-              ops: s.ops,
-              settings: s.settings,
-              pxPerMm: s.scaleInfo.effectivePxPerMm,
-              cropHistogram: cropToScanRef.current,
-              histogramSource: mapOnlyHistSource,
-              returnMasks: i === 0,
-              mapOnly: true,
-            });
-            if (mapOnlyAnalysis) {
-              s.geom = mapOnlyAnalysis.geom;
-              s.regions = mapOnlyAnalysis.regions;
-              s.stats = mapOnlyAnalysis.stats;
-              s.boxPlots = mapOnlyAnalysis.boxPlots;
-              s.histogramBins = mapOnlyAnalysis.histogramBins ?? null;
-              s.histogramRange = mapOnlyAnalysis.histogramRange ?? s.histogramRange;
-              s.histogramSource = mapOnlyAnalysis.histogramSource ?? mapOnlyHistSource;
-              s.otsuThreshold = mapOnlyAnalysis.otsuThreshold ?? null;
-              s.foregroundMask = mapOnlyAnalysis.foregroundMask ?? null;
-              s.excludeMask = mapOnlyAnalysis.excludeMask ?? null;
-              s.maskWidth = mapOnlyAnalysis.maskWidth;
-              s.maskHeight = mapOnlyAnalysis.maskHeight;
-            }
-          }
-        }
-
+      if (missingBfCount === loaded.length) {
         skipNextSelectPulseRef.current = true;
         triggerDismissBfHighlight();
-        showToast('No brightfield image found — switched to map view only');
-      } else {
-        if (autoDismissedBfRef.current) {
-          autoDismissedBfRef.current = false;
-          dismissBfRef.current = false;
-          setDismissBf(false);
-          setViewerParamMap(null);
-        }
-        if (missingBfCount > 0) {
-          skipNextSelectPulseRef.current = true;
-          triggerDismissBfHighlight();
-          showToast(
-            `${missingBfCount} of ${loaded.length} slice${loaded.length > 1 ? 's' : ''} have no brightfield image`,
-          );
-        }
+        showToast('No suitable brightfield image found — using map-only view');
+      } else if (missingBfCount > 0) {
+        skipNextSelectPulseRef.current = true;
+        triggerDismissBfHighlight();
+        showToast(
+          `${missingBfCount} of ${loaded.length} slice${loaded.length > 1 ? 's' : ''} have no brightfield image`,
+        );
       }
 
       setSlices(loaded);
@@ -920,6 +877,7 @@ export const App: React.FC = () => {
       previewInFlightRef.current = true;
       try {
         await ensureSliceHydrated(job.sliceId);
+        const sliceObj = slicesRef.current.find((s) => s.id === job.sliceId);
         const res = await workerRef.current!.analyzeSlice({
           sliceId: job.sliceId,
           frame: job.frame,
@@ -929,7 +887,7 @@ export const App: React.FC = () => {
           cropHistogram: cropToScanRef.current,
           returnMasks: showMaskRef.current,
           skipHistogram: true,
-          mapOnly: dismissBfRef.current,
+          mapOnly: isSliceMapOnly(sliceObj, dismissBfRef.current),
         });
         if (res) {
           updateSliceById(job.sliceId, (s) => ({
@@ -1429,6 +1387,8 @@ export const App: React.FC = () => {
         let nextOps = s.ops;
         let autoSegmented = s.autoSegmented;
 
+        const sMapOnly = isSliceMapOnly(s, dismissBfRef.current);
+
         if (item.runOtsu) {
           const batchSource = thresholdSourceRef.current;
           const otsu = await workerRef.current!.computeOtsu(
@@ -1436,10 +1396,10 @@ export const App: React.FC = () => {
             s.frame,
             cropToScanRef.current,
             batchSource,
-            dismissBfRef.current,
+            sMapOnly,
           );
           nextOps =
-            batchSource === 'brightfield' && !dismissBfRef.current
+            batchSource === 'brightfield' && !sMapOnly
               ? [{ type: 'threshold', threshold: otsu.otsuThreshold, object: item.objectPolarity }]
               : [
                   {
@@ -1459,9 +1419,13 @@ export const App: React.FC = () => {
           settings: item.settings,
           pxPerMm: s.scaleInfo.effectivePxPerMm,
           cropHistogram: cropToScanRef.current,
-          histogramSource: thresholdSourceRef.current,
+          histogramSource: sMapOnly
+            ? thresholdSourceRef.current === 'brightfield'
+              ? 'shift'
+              : thresholdSourceRef.current
+            : thresholdSourceRef.current,
           returnMasks: s.id === selectedIdRef.current,
-          mapOnly: dismissBfRef.current,
+          mapOnly: sMapOnly,
         });
 
         if (res) {
@@ -1533,10 +1497,10 @@ export const App: React.FC = () => {
   const sliceMeta = useMemo(() => {
     const map = new Map<string, { flags: SliceFlag[]; status: SliceStatus }>();
     for (const s of slices) {
-      map.set(s.id, deriveFlagsAndStatus(s, dismissBf));
+      map.set(s.id, deriveFlagsAndStatus(s, isSliceMapOnly(s, dismissBf)));
     }
     return map;
-  }, [slices, dismissBf]);
+  }, [slices, dismissBf, isSliceMapOnly]);
 
   const flaggedIds = useMemo(
     () => slices.filter((s) => sliceMeta.get(s.id)?.status === 'flagged').map((s) => s.id),
@@ -1707,7 +1671,7 @@ export const App: React.FC = () => {
         });
       }
       items.push(
-        ...(dismissBf
+        ...(selectedMapOnly
           ? [
               {
                 label: 'Show Shift map in viewer',
@@ -1735,13 +1699,14 @@ export const App: React.FC = () => {
           onClick: () => setActiveViewerParamMap('amplitude'),
         },
         {
-          label: dismissBf ? 'Restore BF image' : 'Dismiss BF image (map-only mode)',
+          label: selectedMapOnly ? 'Show BF image' : 'Hide BF image (map-only mode)',
           dividerBefore: true,
+          disabled: !selectedHasUsableBf,
           onClick: handleToggleDismissBf,
         },
         {
           label: cropToScan ? 'Disable crop to scan area' : 'Crop to scan area',
-          disabled: dismissBf,
+          disabled: selectedMapOnly,
           onClick: () => setCropToScan((v) => !v),
         },
         {
@@ -1775,8 +1740,9 @@ export const App: React.FC = () => {
     },
     [
       selectedSlice,
+      selectedHasUsableBf,
+      selectedMapOnly,
       viewerParamMap,
-      dismissBf,
       cropToScan,
       showRegions,
       showMask,
@@ -2432,7 +2398,8 @@ export const App: React.FC = () => {
             eraseMode={eraseMode}
             brushRadius={brushRadius}
             cropToScan={cropToScan}
-            dismissBf={dismissBf}
+            dismissBf={selectedMapOnly}
+            canShowBf={selectedHasUsableBf}
             dismissBfHighlightKey={dismissBfHighlightKey}
             showMask={showMask}
             showRegions={showRegions}
@@ -2458,7 +2425,7 @@ export const App: React.FC = () => {
             onChangeRegionOpacity={setRegionOpacity}
             onSelectParamMap={setActiveViewerParamMap}
             onCloseParamMap={() => {
-              if (!dismissBf) setActiveViewerParamMap(null);
+              if (!selectedMapOnly) setActiveViewerParamMap(null);
             }}
             onViewerContextMenu={openViewerContextMenu}
             onRequestOpenFolder={() => folderInputRef.current?.click()}
@@ -2534,7 +2501,7 @@ export const App: React.FC = () => {
                 regions={selectedSlice?.regions ?? null}
                 colormap={colormap}
                 maximizedParam={effectiveViewerParamMap}
-                mapOnly={dismissBf}
+                mapOnly={selectedMapOnly}
                 hasMultipleSlices={slices.length > 1}
                 lockStackScale={lockStackScale}
                 stackRanges={stackRanges}
@@ -2632,7 +2599,7 @@ export const App: React.FC = () => {
           }
           thresholdSource={thresholdSource}
           activeViewerMap={effectiveViewerParamMap}
-          dismissBf={dismissBf}
+          dismissBf={selectedMapOnly}
           segmentBrightfield={forceSegmentBrightfield}
           tool={tool}
           maskTarget={maskTarget}
@@ -2643,7 +2610,7 @@ export const App: React.FC = () => {
           canClear={(selectedSlice?.ops.length ?? 0) > 0}
           canCopyPrevMask={Boolean(prevSliceWithOps)}
           pxPerMm={
-            dismissBf && selectedSlice && selectedSlice.stepMm > 0 && selectedSlice.geom
+            selectedMapOnly && selectedSlice && selectedSlice.stepMm > 0 && selectedSlice.geom
               ? selectedSlice.geom.cellStep / selectedSlice.stepMm
               : (selectedSlice?.scaleInfo.effectivePxPerMm ?? null)
           }
@@ -2685,7 +2652,7 @@ export const App: React.FC = () => {
         hasSlices={slices.length > 0}
         hasSelectedSlice={Boolean(selectedSlice)}
         isComputing={isBusy || anyAnalyzing}
-        dismissBf={dismissBf}
+        dismissBf={selectedMapOnly}
         geom={selectedSlice?.geom ?? null}
         regions={selectedSlice?.regions ?? null}
         hasMask={Boolean(selectedSlice?.foregroundMask)}
@@ -2716,18 +2683,18 @@ export const App: React.FC = () => {
             const activeParam = effectiveViewerParamMap;
             void exportOverlayPng(
               selectedSlice.bfRgba,
-              dismissBf ? selectedSlice.maskWidth : selectedSlice.width,
-              dismissBf ? selectedSlice.maskHeight : selectedSlice.height,
+              selectedMapOnly ? selectedSlice.maskWidth : selectedSlice.width,
+              selectedMapOnly ? selectedSlice.maskHeight : selectedSlice.height,
               selectedSlice.geom,
               selectedSlice.regions,
               selectedSlice.foregroundMask,
               selectedSlice.excludeMask,
               {
-                cropToScan: dismissBf ? true : cropToScan,
-                dismissBf,
-                paramData: dismissBf && activeParam ? selectedSlice.maps[activeParam] : null,
+                cropToScan: selectedMapOnly ? true : cropToScan,
+                dismissBf: selectedMapOnly,
+                paramData: selectedMapOnly && activeParam ? selectedSlice.maps[activeParam] : null,
                 paramRange:
-                  dismissBf && activeParam && lockStackScale ? stackRanges[activeParam] : null,
+                  selectedMapOnly && activeParam && lockStackScale ? stackRanges[activeParam] : null,
                 colormap,
                 showMask,
                 showRegions,

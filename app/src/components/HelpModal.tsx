@@ -175,10 +175,11 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                   underlying brightfield image while still viewing the map.
                 </p>
                 <p style={{ marginTop: 6 }}>
-                  For datasets without a matching brightfield ROI, check <em>Dismiss BF image</em>{' '}
-                  in the viewer toolbar to enter <strong>Map-only mode</strong>: the Brillouin maps
-                  load at full uncropped resolution with dedicated mask space for thresholding and
-                  manual drawing.
+                  For datasets without a matching brightfield ROI, uncheck <em>Show BF image</em>{' '}
+                  in the viewer toolbar to enter <strong>Map-only mode</strong> (automatically
+                  active and disabled when no suitable brightfield image is found): the Brillouin
+                  maps load at full uncropped resolution with dedicated mask space for thresholding
+                  and manual drawing.
                 </p>
               </div>
 

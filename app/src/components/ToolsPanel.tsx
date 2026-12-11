@@ -189,7 +189,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
             style={{ opacity: dismissBf ? 0.5 : 1 }}
             title={
               dismissBf
-                ? 'Brightfield image is dismissed (map-only mode)'
+                ? 'Brightfield image is hidden or unavailable (map-only mode)'
                 : activeViewerMap === null
                   ? 'Brightfield image is currently loaded in the viewer'
                   : 'Threshold the brightfield image instead of the parameter map loaded in the viewer'
