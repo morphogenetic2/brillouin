@@ -2,7 +2,7 @@ import { defineConfig } from 'cf/config';
 
 export default defineConfig({
   worker: {
-    name: 'brillouin-map-analyzer',
+    name: 'brillouin',
     compatibilityDate: '2026-12-11',
     workersDev: true,
     previewUrls: true,
