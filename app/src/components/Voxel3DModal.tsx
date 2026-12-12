@@ -3,9 +3,11 @@ import { COLORMAP_OPTIONS, colormapCssGradient, sampleColormap } from '../core/c
 import { RegionCode, type ColormapName, type ParameterKey } from '../core/types';
 import {
   buildVoxelVolume,
+  computeCameraBasis,
   createVoxelSortScratch,
   mat4LookAt,
   mat4Multiply,
+  mat4Ortho,
   mat4Perspective,
   projectWorldToScreen,
   sortVoxelsBackToFront,
@@ -115,6 +117,63 @@ function compileShader(gl: WebGL2RenderingContext, type: number, src: string): W
   return s;
 }
 
+type GizmoAxisId = '+x' | '-x' | '+y' | '-y' | '+z' | '-z';
+
+interface GizmoAxisDef {
+  id: GizmoAxisId;
+  opposite: GizmoAxisId;
+  label: string;
+  vec: readonly [number, number, number];
+  color: string;
+  positive: boolean;
+  yaw: number;
+  pitch: number;
+}
+
+const FOV_RAD = (42 * Math.PI) / 180;
+const GIZMO_CSS_SIZE = 104;
+const GIZMO_ARM_PX = 33;
+const GIZMO_POS_R = 11;
+const GIZMO_NEG_R = 7.5;
+
+const GIZMO_AXES: readonly GizmoAxisDef[] = [
+  { id: '+x', opposite: '-x', label: 'X', vec: [1, 0, 0], color: '#f87171', positive: true, yaw: Math.PI / 2, pitch: 0 },
+  { id: '-x', opposite: '+x', label: '-X', vec: [-1, 0, 0], color: '#f87171', positive: false, yaw: -Math.PI / 2, pitch: 0 },
+  { id: '+y', opposite: '-y', label: 'Y', vec: [0, 1, 0], color: '#4ade80', positive: true, yaw: 0, pitch: Math.PI / 2 },
+  { id: '-y', opposite: '+y', label: '-Y', vec: [0, -1, 0], color: '#4ade80', positive: false, yaw: 0, pitch: -Math.PI / 2 },
+  { id: '+z', opposite: '-z', label: 'Z', vec: [0, 0, 1], color: '#38bdf8', positive: true, yaw: 0, pitch: 0 },
+  { id: '-z', opposite: '+z', label: '-Z', vec: [0, 0, -1], color: '#38bdf8', positive: false, yaw: Math.PI, pitch: 0 },
+];
+
+function shortestAngleDelta(from: number, to: number): number {
+  let d = (to - from) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+const IconHomeIso: React.FC = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M2.5 7.5L8 2.8L13.5 7.5" />
+    <path d="M4.2 6.8V13.2H11.8V6.8" />
+    <path d="M6.8 13.2V9.8H9.2V13.2" />
+  </svg>
+);
+
+const IconOrthoProj: React.FC = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true">
+    <path d="M8 2L13.5 5.2V11.2L8 14.4L2.5 11.2V5.2L8 2Z" />
+    <path d="M2.5 5.2L8 8.4L13.5 5.2M8 8.4V14.4" />
+  </svg>
+);
+
+const IconPerspProj: React.FC = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true">
+    <path d="M4.5 2.5H11.5L14 13.5H2L4.5 2.5Z" />
+    <path d="M3.5 7.5H12.5M6.8 2.5L6 13.5M9.2 2.5L10 13.5" />
+  </svg>
+);
+
 export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
   slices,
   initialColormap,
@@ -142,6 +201,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
   const [showAxes, setShowAxes] = useState(true);
   const [occludeAxes, setOccludeAxes] = useState(true);
   const [showDimensionLabels, setShowDimensionLabels] = useState(true);
+  const [projection, setProjection] = useState<'perspective' | 'ortho'>('perspective');
   const [exportTransparentBg, setExportTransparentBg] = useState(true);
   const [exportIncludeColorbar, setExportIncludeColorbar] = useState(true);
   const [glError, setGlError] = useState<string | null>(null);
@@ -165,7 +225,19 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     pan: [0, 0, 0],
   });
   const rafIdRef = useRef<number | null>(null);
+  const cameraAnimRef = useRef<number | null>(null);
   const renderSceneRef = useRef<(transparentBg: boolean) => void>(() => {});
+  const gizmoCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const gizmoHoverRef = useRef<GizmoAxisId | null>(null);
+  const gizmoBgHoverRef = useRef(false);
+  const gizmoDragRef = useRef<{
+    sx: number;
+    sy: number;
+    yaw: number;
+    pitch: number;
+    moved: boolean;
+    hitAxis: GizmoAxisId | null;
+  } | null>(null);
   const sortScratchRef = useRef<VoxelSortScratch>(createVoxelSortScratch(0));
   const gpuUploadRef = useRef<{
     capacity: number;
@@ -222,11 +294,22 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     });
   }, []);
 
+  const cancelCameraAnimation = useCallback(() => {
+    if (cameraAnimRef.current !== null) {
+      window.cancelAnimationFrame(cameraAnimRef.current);
+      cameraAnimRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
       if (rafIdRef.current !== null) {
         window.cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
+      }
+      if (cameraAnimRef.current !== null) {
+        window.cancelAnimationFrame(cameraAnimRef.current);
+        cameraAnimRef.current = null;
       }
     };
   }, []);
@@ -610,11 +693,14 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
           const lx = Math.max(boxW / 2 + 4, Math.min(cw - boxW / 2 - 4, rt.p1.x + ux * tipOffset));
           const ly = Math.max(boxH / 2 + 4, Math.min(ch - boxH / 2 - 4, rt.p1.y + uy * tipOffset));
           const tipDepth = rt.world[0] * dirX + rt.world[1] * dirY + rt.world[2] * dirZ;
-          const distToPt = Math.hypot(
-            rt.world[0] - eye[0],
-            rt.world[1] - eye[1],
-            rt.world[2] - eye[2],
-          );
+          const distToPt =
+            projection === 'ortho'
+              ? cameraRef.current.distance
+              : Math.hypot(
+                  rt.world[0] - eye[0],
+                  rt.world[1] - eye[1],
+                  rt.world[2] - eye[2],
+                );
           const approxPxRad = (voxelRadius / Math.max(10, distToPt)) * ch * 1.1;
           tips.push({
             p0: origin,
@@ -722,7 +808,125 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
         }
       }
     },
-    [showAxes, occludeAxes, showDimensionLabels, volume, zScale, instanced, voxelFill],
+    [showAxes, occludeAxes, showDimensionLabels, projection, volume, zScale, instanced, voxelFill],
+  );
+
+  const drawGizmo = useCallback(
+    (
+      right: readonly [number, number, number],
+      up: readonly [number, number, number],
+      dir: readonly [number, number, number],
+    ) => {
+      const gCanvas = gizmoCanvasRef.current;
+      if (!gCanvas) return;
+      const dpr = window.devicePixelRatio || 1;
+      const pxSize = Math.round(GIZMO_CSS_SIZE * dpr);
+      if (gCanvas.width !== pxSize || gCanvas.height !== pxSize) {
+        gCanvas.width = pxSize;
+        gCanvas.height = pxSize;
+      }
+      const ctx = gCanvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, GIZMO_CSS_SIZE, GIZMO_CSS_SIZE);
+
+      const cx = GIZMO_CSS_SIZE / 2;
+      const cy = GIZMO_CSS_SIZE / 2;
+      const bgR = GIZMO_CSS_SIZE / 2 - 2;
+
+      // Subtle circular backdrop
+      ctx.beginPath();
+      ctx.arc(cx, cy, bgR, 0, Math.PI * 2);
+      ctx.fillStyle = gizmoBgHoverRef.current
+        ? 'rgba(15, 23, 42, 0.78)'
+        : 'rgba(9, 14, 24, 0.62)';
+      ctx.fill();
+      ctx.strokeStyle = gizmoBgHoverRef.current
+        ? 'rgba(148, 163, 184, 0.45)'
+        : 'rgba(37, 51, 77, 0.85)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      const projected = GIZMO_AXES.map((axis) => {
+        const [vx, vy, vz] = axis.vec;
+        const sx = vx * right[0] + vy * right[1] + vz * right[2];
+        const sy = -(vx * up[0] + vy * up[1] + vz * up[2]);
+        const sz = vx * dir[0] + vy * dir[1] + vz * dir[2];
+        return {
+          axis,
+          x: cx + sx * GIZMO_ARM_PX,
+          y: cy + sy * GIZMO_ARM_PX,
+          depth: sz,
+        };
+      }).sort((a, b) => a.depth - b.depth);
+
+      const hovered = gizmoHoverRef.current;
+
+      for (const item of projected) {
+        const { axis, x, y, depth } = item;
+        const isHovered = hovered === axis.id;
+        const depthFade = 0.55 + 0.45 * Math.max(0, Math.min(1, (depth + 1) * 0.5));
+
+        if (axis.positive) {
+          // Axis stem from center
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(x, y);
+          ctx.strokeStyle = axis.color;
+          ctx.globalAlpha = isHovered ? 1 : depthFade;
+          ctx.lineWidth = isHovered ? 2.6 : 2;
+          ctx.stroke();
+
+          // Filled circle handle
+          const r = isHovered ? GIZMO_POS_R + 1.5 : GIZMO_POS_R;
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.fillStyle = axis.color;
+          ctx.globalAlpha = isHovered ? 1 : Math.max(0.75, depthFade);
+          ctx.fill();
+
+          if (isHovered) {
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+          }
+
+          // Crisp axis label
+          ctx.globalAlpha = 1;
+          ctx.font = '700 11px "Inter", "Segoe UI", system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#090e18';
+          ctx.fillText(axis.label, x, y + 0.5);
+        } else {
+          // Negative axis handle (subtle hollow/tinted circle; filled with label on hover or when aligned front-center)
+          const showNegLabel = isHovered || depth > 0.95;
+          const r = isHovered ? GIZMO_NEG_R + 2 : showNegLabel ? GIZMO_POS_R : GIZMO_NEG_R;
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.fillStyle = showNegLabel ? axis.color : 'rgba(15, 23, 42, 0.85)';
+          ctx.globalAlpha = isHovered ? 1 : showNegLabel ? 0.92 : depthFade * 0.85;
+          ctx.fill();
+          ctx.strokeStyle = isHovered ? '#ffffff' : axis.color;
+          ctx.lineWidth = isHovered ? 1.6 : 1.4;
+          ctx.stroke();
+
+          if (showNegLabel) {
+            ctx.globalAlpha = 1;
+            ctx.font = '700 9.5px "Inter", "Segoe UI", system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = '#090e18';
+            ctx.fillText(axis.label, x, y + 0.5);
+          }
+        }
+      }
+
+      ctx.restore();
+    },
+    [],
   );
 
   const renderScene = useCallback(
@@ -764,23 +968,26 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
       const { yaw, pitch, distance, pan } = cameraRef.current;
-      const cosP = Math.cos(pitch);
-      const dirX = cosP * Math.sin(yaw);
-      const dirY = Math.sin(pitch);
-      const dirZ = cosP * Math.cos(yaw);
+      const { dir, right, up } = computeCameraBasis(yaw, pitch);
+      const [dirX, dirY, dirZ] = dir;
       const eye: [number, number, number] = [
         pan[0] + distance * dirX,
         pan[1] + distance * dirY,
         pan[2] + distance * dirZ,
       ];
 
-      const proj = mat4Perspective(
-        (42 * Math.PI) / 180,
-        cw / ch,
-        0.5,
-        Math.max(5000, distance * 10),
-      );
-      const view = mat4LookAt(eye, pan, [0, 1, 0]);
+      const aspect = cw / Math.max(1, ch);
+      const proj =
+        projection === 'ortho'
+          ? (() => {
+              const halfH = Math.max(1, distance * Math.tan(FOV_RAD / 2));
+              const halfW = halfH * aspect;
+              const diag = Math.hypot(volume.sizeXUm, volume.sizeYUm, volume.sizeZUm * zScale);
+              const extent = Math.max(2000, diag * 4, distance * 4);
+              return mat4Ortho(-halfW, halfW, -halfH, halfH, -extent, extent);
+            })()
+          : mat4Perspective(FOV_RAD, aspect, 0.5, Math.max(5000, distance * 10));
+      const view = mat4LookAt(eye, pan, up);
       const mvp = mat4Multiply(proj, view);
 
       const upload = gpuUploadRef.current;
@@ -963,16 +1170,19 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
       gl.depthMask(true);
 
       drawAxesOverlay(mvp, cw, ch, dpr, eye, dirX, dirY, dirZ);
+      drawGizmo(right, up, dir);
     },
     [
       instanced,
       isTransparent,
       showAxes,
       occludeAxes,
+      projection,
       voxelFill,
       zScale,
       volume,
       drawAxesOverlay,
+      drawGizmo,
     ],
   );
 
@@ -1128,6 +1338,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     if (!canvas) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      cancelCameraAnimation();
       const factor = e.deltaY > 0 ? 1.12 : 1 / 1.12;
       const cur = cameraRef.current.distance;
       cameraRef.current.distance = Math.max(20, Math.min(20000, cur * factor));
@@ -1135,10 +1346,180 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     };
     canvas.addEventListener('wheel', onWheel, { passive: false });
     return () => canvas.removeEventListener('wheel', onWheel);
-  }, [scheduleRender]);
+  }, [scheduleRender, cancelCameraAnimation]);
+
+  const animateCameraTo = useCallback(
+    (
+      targetYaw: number,
+      targetPitch: number,
+      opts?: { resetPan?: boolean; targetDistance?: number },
+    ) => {
+      cancelCameraAnimation();
+      const cam = cameraRef.current;
+      const startYaw = cam.yaw;
+      const startPitch = cam.pitch;
+      const startPan: [number, number, number] = [cam.pan[0], cam.pan[1], cam.pan[2]];
+      const startDist = cam.distance;
+      const endPan: [number, number, number] = opts?.resetPan ? [0, 0, 0] : startPan;
+      const endDist = opts?.targetDistance ?? startDist;
+      const dYaw = shortestAngleDelta(startYaw, targetYaw);
+      const dPitch = targetPitch - startPitch;
+
+      const reduceMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (reduceMotion) {
+        cam.yaw = startYaw + dYaw;
+        cam.pitch = targetPitch;
+        cam.pan = endPan;
+        cam.distance = endDist;
+        scheduleRender();
+        return;
+      }
+
+      const durationMs = 180;
+      const t0 = performance.now();
+      const step = (now: number) => {
+        const rawT = Math.min(1, (now - t0) / durationMs);
+        const ease = 1 - Math.pow(1 - rawT, 3);
+        cam.yaw = startYaw + dYaw * ease;
+        cam.pitch = startPitch + dPitch * ease;
+        cam.pan = [
+          startPan[0] + (endPan[0] - startPan[0]) * ease,
+          startPan[1] + (endPan[1] - startPan[1]) * ease,
+          startPan[2] + (endPan[2] - startPan[2]) * ease,
+        ];
+        cam.distance = startDist + (endDist - startDist) * ease;
+        renderSceneRef.current(false);
+        if (rawT < 1) {
+          cameraAnimRef.current = window.requestAnimationFrame(step);
+        } else {
+          cameraAnimRef.current = null;
+        }
+      };
+      cameraAnimRef.current = window.requestAnimationFrame(step);
+    },
+    [cancelCameraAnimation, scheduleRender],
+  );
+
+  const hitTestGizmo = (clientX: number, clientY: number): GizmoAxisId | null => {
+    const gCanvas = gizmoCanvasRef.current;
+    if (!gCanvas) return null;
+    const rect = gCanvas.getBoundingClientRect();
+    const mx = clientX - rect.left;
+    const my = clientY - rect.top;
+    const cx = GIZMO_CSS_SIZE / 2;
+    const cy = GIZMO_CSS_SIZE / 2;
+    const { right, up, dir } = computeCameraBasis(cameraRef.current.yaw, cameraRef.current.pitch);
+
+    // Check front-to-back so overlapping handles pick the frontmost axis
+    const handles = GIZMO_AXES.map((axis) => {
+      const [vx, vy, vz] = axis.vec;
+      const sx = vx * right[0] + vy * right[1] + vz * right[2];
+      const sy = -(vx * up[0] + vy * up[1] + vz * up[2]);
+      const sz = vx * dir[0] + vy * dir[1] + vz * dir[2];
+      return {
+        axis,
+        x: cx + sx * GIZMO_ARM_PX,
+        y: cy + sy * GIZMO_ARM_PX,
+        depth: sz,
+        hitR: axis.positive ? GIZMO_POS_R + 3 : GIZMO_NEG_R + 3,
+      };
+    }).sort((a, b) => b.depth - a.depth);
+
+    for (const h of handles) {
+      if (Math.hypot(mx - h.x, my - h.y) <= h.hitR) {
+        return h.axis.id;
+      }
+    }
+    return null;
+  };
+
+  const snapToGizmoAxis = (axisId: GizmoAxisId) => {
+    const def = GIZMO_AXES.find((a) => a.id === axisId);
+    if (!def) return;
+    const { dir } = computeCameraBasis(cameraRef.current.yaw, cameraRef.current.pitch);
+    const alignment = dir[0] * def.vec[0] + dir[1] * def.vec[1] + dir[2] * def.vec[2];
+    // Clicking an already-aligned axis (positive or negative) flips to its opposite side (Blender convention)
+    const target =
+      alignment > 0.995
+        ? GIZMO_AXES.find((a) => a.id === def.opposite) ?? def
+        : def;
+    animateCameraTo(target.yaw, target.pitch);
+  };
+
+  const handleGizmoPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    cancelCameraAnimation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const hitAxis = hitTestGizmo(e.clientX, e.clientY);
+    const cam = cameraRef.current;
+    gizmoDragRef.current = {
+      sx: e.clientX,
+      sy: e.clientY,
+      yaw: cam.yaw,
+      pitch: cam.pitch,
+      moved: false,
+      hitAxis,
+    };
+  };
+
+  const handleGizmoPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const d = gizmoDragRef.current;
+    if (d) {
+      const dx = e.clientX - d.sx;
+      const dy = e.clientY - d.sy;
+      if (!d.moved && Math.hypot(dx, dy) > 4) {
+        d.moved = true;
+      }
+      if (d.moved) {
+        const cam = cameraRef.current;
+        cam.yaw = d.yaw - dx * 0.012;
+        cam.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, d.pitch + dy * 0.012));
+        scheduleRender();
+      }
+      return;
+    }
+
+    const hit = hitTestGizmo(e.clientX, e.clientY);
+    const changed = hit !== gizmoHoverRef.current || !gizmoBgHoverRef.current;
+    gizmoHoverRef.current = hit;
+    gizmoBgHoverRef.current = true;
+    e.currentTarget.style.cursor = hit ? 'pointer' : 'grab';
+    if (changed) {
+      const { right, up, dir } = computeCameraBasis(cameraRef.current.yaw, cameraRef.current.pitch);
+      drawGizmo(right, up, dir);
+    }
+  };
+
+  const handleGizmoPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const d = gizmoDragRef.current;
+    if (!d) return;
+    gizmoDragRef.current = null;
+    if (!d.moved) {
+      const hit = hitTestGizmo(e.clientX, e.clientY) ?? d.hitAxis;
+      if (hit) {
+        snapToGizmoAxis(hit);
+      }
+    } else {
+      scheduleRender();
+    }
+  };
+
+  const handleGizmoPointerLeave = () => {
+    if (gizmoDragRef.current) return;
+    if (gizmoHoverRef.current !== null || gizmoBgHoverRef.current) {
+      gizmoHoverRef.current = null;
+      gizmoBgHoverRef.current = false;
+      const { right, up, dir } = computeCameraBasis(cameraRef.current.yaw, cameraRef.current.pitch);
+      drawGizmo(right, up, dir);
+    }
+  };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.preventDefault();
+    cancelCameraAnimation();
     e.currentTarget.setPointerCapture(e.pointerId);
     const mode = e.button === 1 || e.button === 2 || e.shiftKey ? 'pan' : 'orbit';
     const cam = cameraRef.current;
@@ -1160,15 +1541,14 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     const cam = cameraRef.current;
     if (d.mode === 'orbit') {
       cam.yaw = d.yaw - dx * 0.008;
-      cam.pitch = Math.max(-1.5, Math.min(1.5, d.pitch + dy * 0.008));
+      cam.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, d.pitch + dy * 0.008));
     } else {
       const scalePan = cam.distance * 0.0018;
-      const rightX = Math.cos(cam.yaw);
-      const rightZ = -Math.sin(cam.yaw);
+      const { right, up } = computeCameraBasis(cam.yaw, cam.pitch);
       cam.pan = [
-        d.pan[0] - dx * scalePan * rightX,
-        d.pan[1] + dy * scalePan,
-        d.pan[2] - dx * scalePan * rightZ,
+        d.pan[0] - dx * scalePan * right[0] + dy * scalePan * up[0],
+        d.pan[1] + dy * scalePan * up[1],
+        d.pan[2] - dx * scalePan * right[2] + dy * scalePan * up[2],
       ];
     }
     scheduleRender();
@@ -1181,25 +1561,10 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     scheduleRender();
   };
 
-  const resetCamera = (preset: 'iso' | 'xy' | 'xz' | 'yz') => {
-    const cam = cameraRef.current;
-    cam.pan = [0, 0, 0];
+  const resetToIsometric = () => {
     const diag = Math.hypot(volume.sizeXUm, volume.sizeYUm, volume.sizeZUm * zScale);
-    cam.distance = Math.max(60, diag * 1.65);
-    if (preset === 'iso') {
-      cam.yaw = 0.68;
-      cam.pitch = 0.45;
-    } else if (preset === 'xy') {
-      cam.yaw = 0;
-      cam.pitch = 0;
-    } else if (preset === 'xz') {
-      cam.yaw = 0;
-      cam.pitch = 1.48;
-    } else {
-      cam.yaw = Math.PI / 2;
-      cam.pitch = 0;
-    }
-    scheduleRender();
+    const targetDistance = Math.max(60, diag * 1.65);
+    animateCameraTo(0.68, 0.45, { resetPan: true, targetDistance });
   };
 
   const shellStyle: React.CSSProperties | undefined = isFullscreen
@@ -1220,18 +1585,6 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
             </span>
           </div>
           <div className="btn-row">
-            <button type="button" className="small" onClick={() => resetCamera('iso')}>
-              Iso
-            </button>
-            <button type="button" className="small" onClick={() => resetCamera('xy')}>
-              XY
-            </button>
-            <button type="button" className="small" onClick={() => resetCamera('xz')}>
-              XZ
-            </button>
-            <button type="button" className="small" onClick={() => resetCamera('yz')}>
-              YZ
-            </button>
             <button
               type="button"
               className={`small${isFullscreen ? ' active' : ''}`}
@@ -1283,6 +1636,52 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
                     pointerEvents: 'none',
                   }}
                 />
+                <div className="voxel-gizmo-overlay">
+                  <div className="voxel-gizmo-stage">
+                    <button
+                      type="button"
+                      className="voxel-gizmo-home"
+                      aria-label="Reset to isometric view"
+                      title="Reset to isometric view"
+                      onClick={resetToIsometric}
+                    >
+                      <IconHomeIso />
+                    </button>
+                    <canvas
+                      ref={gizmoCanvasRef}
+                      className="voxel-gizmo-canvas"
+                      aria-label="3D orientation gizmo — click X, Y, or Z to snap view, or drag to orbit"
+                      title="Click X, Y, or Z (or opposite dots) to align view; click again to flip; drag to orbit"
+                      onContextMenu={(e) => e.preventDefault()}
+                      onPointerDown={handleGizmoPointerDown}
+                      onPointerMove={handleGizmoPointerMove}
+                      onPointerUp={handleGizmoPointerUp}
+                      onPointerLeave={handleGizmoPointerLeave}
+                    />
+                  </div>
+                  <div className="voxel-proj-toggle" role="group" aria-label="Projection mode">
+                    <button
+                      type="button"
+                      className={`voxel-proj-btn${projection === 'ortho' ? ' active' : ''}`}
+                      aria-pressed={projection === 'ortho'}
+                      title="Orthographic projection (parallel rays — exact flat clipping cross-sections)"
+                      onClick={() => setProjection('ortho')}
+                    >
+                      <IconOrthoProj />
+                      <span>Ortho</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`voxel-proj-btn${projection === 'perspective' ? ' active' : ''}`}
+                      aria-pressed={projection === 'perspective'}
+                      title="Perspective projection (realistic depth foreshortening)"
+                      onClick={() => setProjection('perspective')}
+                    >
+                      <IconPerspProj />
+                      <span>Perspective</span>
+                    </button>
+                  </div>
+                </div>
               </>
             )}
             <div className="modal-canvas-hint mono">
@@ -1410,7 +1809,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
                     checked={valueWeightedAlpha}
                     onChange={(e) => setValueWeightedAlpha(e.target.checked)}
                   />
-                  Value-weighted transparency
+                  Transparent
                 </label>
 
                 <div>
@@ -1443,7 +1842,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
 
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-                    <span className="muted">Value cutoff</span>
+                    <span className="muted">Threshold</span>
                     <span className="mono">
                       {!cutoffInfo.active
                         ? 'Off'
@@ -1454,7 +1853,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
                   </div>
                   <input
                     type="range"
-                    aria-label="Symmetric value cutoff"
+                    aria-label="Symmetric threshold"
                     title="Double-click to reset to 0"
                     min={-95}
                     max={95}

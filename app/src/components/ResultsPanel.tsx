@@ -122,7 +122,7 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
   );
 };
 
-interface ResultsPanelProps {
+export interface ExportsPanelProps {
   hasSlices: boolean;
   hasSelectedSlice: boolean;
   isComputing: boolean;
@@ -130,15 +130,6 @@ interface ResultsPanelProps {
   geom: GridGeometry | null;
   regions: Uint8Array | null;
   hasMask: boolean;
-  summaryRows: readonly SummarySliceRow[];
-  selectedSliceId: string | null;
-  selectedSliceIds?: ReadonlySet<string>;
-  onSelectSlice: (
-    id: string,
-    e?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean },
-    orderedIds?: readonly string[],
-  ) => void;
-  onContextMenuSlice?: (e: React.MouseEvent, id: string) => void;
   onExportResultsCsv: () => void;
   onExportCellsCsv: () => void;
   onExportMaskPng: () => void;
@@ -148,7 +139,7 @@ interface ResultsPanelProps {
   onExportSessionJson: () => void;
 }
 
-export const ResultsPanel: React.FC<ResultsPanelProps> = ({
+export const ExportsPanel: React.FC<ExportsPanelProps> = ({
   hasSlices,
   hasSelectedSlice,
   isComputing,
@@ -156,11 +147,6 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
   geom,
   regions,
   hasMask,
-  summaryRows,
-  selectedSliceId,
-  selectedSliceIds,
-  onSelectSlice,
-  onContextMenuSlice,
   onExportResultsCsv,
   onExportCellsCsv,
   onExportMaskPng,
@@ -172,62 +158,83 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
   const exportBlocked = isComputing;
 
   return (
-    <section className="results-section">
-      {/* Export Bar */}
-      <div className="panel">
-        <div className="panel-title">
-          <span>Exports</span>
-          {isComputing && <span className="muted">Computing…</span>}
-        </div>
-        <div className="btn-row">
-          <button type="button" disabled={exportBlocked || !hasSlices} onClick={onExportResultsCsv}>
-            <IconDownload size={13} /> results.csv
-          </button>
-          <button
-            type="button"
-            disabled={exportBlocked || !hasSelectedSlice || !geom || !regions}
-            onClick={onExportCellsCsv}
-          >
-            <IconDownload size={13} /> cells.csv
-          </button>
-          <button
-            type="button"
-            disabled={exportBlocked || !hasSelectedSlice || !hasMask}
-            onClick={onExportMaskPng}
-          >
-            <IconDownload size={13} /> mask PNG
-          </button>
-          <button
-            type="button"
-            disabled={exportBlocked || !hasSelectedSlice || !geom || !regions}
-            onClick={onExportRegionMapPng}
-          >
-            <IconDownload size={13} /> Region map PNG
-          </button>
-          <button
-            type="button"
-            disabled={exportBlocked || !hasSelectedSlice}
-            onClick={onExportOverlayPng}
-          >
-            <IconDownload size={13} /> Overlay PNG
-          </button>
-          <button
-            type="button"
-            disabled={exportBlocked || !hasSelectedSlice || !geom || dismissBf}
-            onClick={onExportCroppedPng}
-          >
-            <IconDownload size={13} /> Cropped BF PNG
-          </button>
-          <button
-            type="button"
-            disabled={exportBlocked || !hasSlices}
-            onClick={onExportSessionJson}
-          >
-            <IconSave size={13} /> Save session (.json)
-          </button>
-        </div>
+    <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div className="panel-title">
+        <span>Exports</span>
+        {isComputing && <span className="muted">Computing…</span>}
       </div>
+      <div className="export-btn-list">
+        <button type="button" disabled={exportBlocked || !hasSlices} onClick={onExportResultsCsv}>
+          <IconDownload size={13} /> results.csv
+        </button>
+        <button
+          type="button"
+          disabled={exportBlocked || !hasSelectedSlice || !geom || !regions}
+          onClick={onExportCellsCsv}
+        >
+          <IconDownload size={13} /> cells.csv
+        </button>
+        <button
+          type="button"
+          disabled={exportBlocked || !hasSelectedSlice || !hasMask}
+          onClick={onExportMaskPng}
+        >
+          <IconDownload size={13} /> mask PNG
+        </button>
+        <button
+          type="button"
+          disabled={exportBlocked || !hasSelectedSlice || !geom || !regions}
+          onClick={onExportRegionMapPng}
+        >
+          <IconDownload size={13} /> Region map PNG
+        </button>
+        <button
+          type="button"
+          disabled={exportBlocked || !hasSelectedSlice}
+          onClick={onExportOverlayPng}
+        >
+          <IconDownload size={13} /> Overlay PNG
+        </button>
+        <button
+          type="button"
+          disabled={exportBlocked || !hasSelectedSlice || !geom || dismissBf}
+          onClick={onExportCroppedPng}
+        >
+          <IconDownload size={13} /> Cropped BF PNG
+        </button>
+        <button
+          type="button"
+          disabled={exportBlocked || !hasSlices}
+          onClick={onExportSessionJson}
+        >
+          <IconSave size={13} /> Save session (.json)
+        </button>
+      </div>
+    </div>
+  );
+};
 
+interface ResultsPanelProps {
+  summaryRows: readonly SummarySliceRow[];
+  selectedSliceId: string | null;
+  selectedSliceIds?: ReadonlySet<string>;
+  onSelectSlice: (
+    id: string,
+    e?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean },
+    orderedIds?: readonly string[],
+  ) => void;
+  onContextMenuSlice?: (e: React.MouseEvent, id: string) => void;
+}
+
+export const ResultsPanel: React.FC<ResultsPanelProps> = ({
+  summaryRows,
+  selectedSliceId,
+  selectedSliceIds,
+  onSelectSlice,
+  onContextMenuSlice,
+}) => {
+  return (
+    <section className="results-section">
       {/* All Slices Summary & Mean vs Z Plots */}
       <AllSlicesPanel
         slices={summaryRows}

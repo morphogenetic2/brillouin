@@ -66,13 +66,14 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
     yMax += pad;
   }
 
-  const w = 360;
+  const w = 374;
   const h = 224;
-  const padL = 56;
+  const padL = 70;
   const padR = 20;
   const padT = tTest ? 32 : 16;
   const padB = 38;
   const plotH = h - padT - padB;
+  const yLabelY = padT + plotH / 2;
 
   const yToPx = (v: number) => padT + ((yMax - v) / (yMax - yMin)) * plotH;
 
@@ -229,8 +230,20 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
             );
           })}
 
-          {/* Y axis line */}
+          {/* Y axis line & vertical parameter label */}
           <line x1={padL} y1={padT} x2={padL} y2={h - padB} stroke="#334155" strokeWidth={1} />
+          <text
+            x={14}
+            y={yLabelY}
+            transform={`rotate(-90, 14, ${yLabelY})`}
+            textAnchor="middle"
+            dominantBaseline="middle"
+            fill="#cbd5e1"
+            fontSize={11}
+            fontWeight={600}
+          >
+            {PARAM_LABELS[selectedParam]}
+          </text>
 
           {/* FG vs BG significance bracket */}
           {hasData && tTest && (
@@ -269,7 +282,13 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
               </>
             )
           ) : (
-            <text x={w / 2} y={h / 2} textAnchor="middle" fill="#64748b" fontSize={12}>
+            <text
+              x={padL + (w - padL - padR) / 2}
+              y={yLabelY}
+              textAnchor="middle"
+              fill="#64748b"
+              fontSize={12}
+            >
               No data for {PARAM_LABELS[selectedParam]}
             </text>
           )}

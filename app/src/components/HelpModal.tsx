@@ -95,7 +95,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                   <p>
                     Use <em>Auto (Otsu)</em> or drag the histogram threshold, then refine with{' '}
                     <em>Lasso</em> (<kbd>L</kbd>), <em>Brush</em> (<kbd>B</kbd>), <em>Polygon</em>{' '}
-                    (<kbd>P</kbd>), or <em>Paint Exclude</em>. Click any Brillouin map below
+                    (<kbd>P</kbd>), or <em>Excluded</em>. Click any Brillouin map below
                     the viewer to maximize it and segment directly on Shift, FWHM, or Amplitude.
                   </p>
                 </li>
@@ -133,13 +133,13 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                 <h4>Mask-to-Grid Projection</h4>
                 <ul>
                   <li>
-                    <strong>Coverage cutoff:</strong> Computes the exact fractional overlap of your
+                    <strong>Direct:</strong> Computes the exact fractional overlap of your
                     full-resolution mask inside each Brillouin scan cell via a summed-area table.
                     Cells with coverage &ge; cutoff become <strong>Foreground</strong>; others
                     become <strong>Background</strong>.
                   </li>
                   <li>
-                    <strong>Fiji bilinear:</strong> Matches the Fiji workflow—downsamples the binary
+                    <strong>Bilinear:</strong> Matches the Fiji workflow—downsamples the binary
                     mask (0 / 255) to the map grid using bilinear area averaging. Only pure{' '}
                     <span className="mono">255</span> cells become <strong>Foreground</strong>,{' '}
                     <span className="mono">0</span> cells become <strong>Background</strong>, and
@@ -150,7 +150,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
               </div>
 
               <div className="help-card">
-                <h4>Erosion Bands &amp; Outer Ring</h4>
+                <h4>Erosion Bands &amp; External Border</h4>
                 <ul>
                   <li>
                     <strong>FG / BG bands:</strong> Marks cells within <em>k</em> Chebyshev cells of
@@ -159,7 +159,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                     classification).
                   </li>
                   <li>
-                    <strong>Exclude outermost ring:</strong> Excludes the 1-cell perimeter of the
+                    <strong>Exclude external border:</strong> Excludes the 1-cell perimeter of the
                     measured scan grid (<span className="mono">i = 0, nx−1</span> or{' '}
                     <span className="mono">j = 0, ny−1</span>).
                   </li>
@@ -210,10 +210,10 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
               <div className="help-card">
                 <h4>Perceptual Colormaps &amp; Overlay Contrast</h4>
                 <p>
-                  All 8 colormaps are perceptually uniform. Warm &amp; grayscale maps (
-                  <strong>Inferno, Magma, Plasma, Rocket, Grayscale</strong>) pair with{' '}
-                  <strong>green FG / sky-blue BG</strong> overlays; cool/rainbow maps (
-                  <strong>Viridis, Turbo, Cividis</strong>) pair with a{' '}
+                  All 4 colormaps are perceptually uniform. Grayscale (
+                  <strong>Grayscale</strong>) pairs with{' '}
+                  <strong>green FG / sky-blue BG</strong> overlays; color maps (
+                  <strong>Viridis, Cividis, Turbo</strong>) pair with a{' '}
                   <strong>haloed magenta FG</strong> contour so markers stay visible on bright
                   Brillouin peaks.
                 </p>

@@ -68,7 +68,12 @@ import { DEFAULT_SLICE_SETTINGS, RegionCode, type MaskOp } from '../src/core/typ
 import {
   buildOpsFromMapCutoff,
   buildVoxelVolume,
+  computeCameraBasis,
   createVoxelSortScratch,
+  mat4LookAt,
+  mat4Multiply,
+  mat4Ortho,
+  projectWorldToScreen,
   sortVoxelsBackToFront,
 } from '../src/core/voxel3d';
 import { computeSteppedNumber, computeSteppedSelectIndex } from '../src/utils/wheelControls';
@@ -695,11 +700,7 @@ describe('exports, batch plan, and session', () => {
   it('samples all perceptual colormaps cleanly and picks contrast-aware overlays', () => {
     expect(COLORMAP_OPTIONS.map((o) => o.value)).toEqual([
       'viridis',
-      'inferno',
-      'magma',
-      'plasma',
       'cividis',
-      'rocket',
       'turbo',
       'gray',
     ]);
@@ -718,11 +719,10 @@ describe('exports, batch plan, and session', () => {
       expect(colormapCssGradient(opt.value)).toContain('linear-gradient(90deg,');
     }
 
-    expect(getColormapOverlayStyle('inferno').useGreenBlue).toBe(true);
-    expect(getColormapOverlayStyle('rocket').useGreenBlue).toBe(true);
     expect(getColormapOverlayStyle('gray').useGreenBlue).toBe(true);
     expect(getColormapOverlayStyle('viridis').useGreenBlue).toBe(false);
     expect(getColormapOverlayStyle('cividis').useGreenBlue).toBe(false);
+    expect(getColormapOverlayStyle('turbo').useGreenBlue).toBe(false);
   });
 });
 
@@ -1337,5 +1337,48 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
     expect(restored.dismissBf).toBe(true);
     expect(restored.slices.s1?.manualPxPerMm).toBeCloseTo(3125.5, 5);
     expect(restored.slices.s1?.ops).toEqual(opsInBf);
+  });
+
+  it('builds singularity-free camera basis and parallel-ray orthographic projection', () => {
+    // Check orthonormality and right-handedness across general angles and exact ±π/2 poles
+    const testAngles: [number, number][] = [
+      [0, 0],
+      [Math.PI / 2, 0],
+      [-Math.PI / 2, 0],
+      [Math.PI, 0],
+      [0, Math.PI / 2],
+      [0, -Math.PI / 2],
+      [0.68, 0.45],
+    ];
+    for (const [yaw, pitch] of testAngles) {
+      const { dir, right, up } = computeCameraBasis(yaw, pitch);
+      expect(Math.hypot(...dir)).toBeCloseTo(1, 6);
+      expect(Math.hypot(...right)).toBeCloseTo(1, 6);
+      expect(Math.hypot(...up)).toBeCloseTo(1, 6);
+      // Pairwise orthogonal
+      expect(dir[0] * right[0] + dir[1] * right[1] + dir[2] * right[2]).toBeCloseTo(0, 6);
+      expect(dir[0] * up[0] + dir[1] * up[1] + dir[2] * up[2]).toBeCloseTo(0, 6);
+      expect(right[0] * up[0] + right[1] * up[1] + right[2] * up[2]).toBeCloseTo(0, 6);
+      // Right-handed: up × dir = right
+      expect(up[1] * dir[2] - up[2] * dir[1]).toBeCloseTo(right[0], 6);
+      expect(up[2] * dir[0] - up[0] * dir[2]).toBeCloseTo(right[1], 6);
+      expect(up[0] * dir[1] - up[1] * dir[0]).toBeCloseTo(right[2], 6);
+    }
+
+    // Orthographic projection keeps points at different depths on the exact same screen pixel (no parallax)
+    const { dir, up } = computeCameraBasis(0, Math.PI / 2); // exact top-down +Y view
+    const eye: [number, number, number] = [dir[0] * 300, dir[1] * 300, dir[2] * 300];
+    const view = mat4LookAt(eye, [0, 0, 0], up);
+    const ortho = mat4Ortho(-100, 100, -100, 100, -1000, 1000);
+    const mvp = mat4Multiply(ortho, view);
+
+    const pTop = projectWorldToScreen(mvp, 25, 50, -30, 400, 400);
+    const pBottom = projectWorldToScreen(mvp, 25, -50, -30, 400, 400);
+    expect(pTop).not.toBeNull();
+    expect(pBottom).not.toBeNull();
+    expect(pTop!.x).toBeCloseTo(pBottom!.x, 5);
+    expect(pTop!.y).toBeCloseTo(pBottom!.y, 5);
+    // +X = +25 in [-100, 100] maps to x = 250 px
+    expect(pTop!.x).toBeCloseTo(250, 5);
   });
 });

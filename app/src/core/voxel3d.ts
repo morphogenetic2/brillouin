@@ -232,6 +232,53 @@ export function mat4Perspective(fovRad: number, aspect: number, near: number, fa
   return out;
 }
 
+/** Column-major 4x4 orthographic projection matrix (WebGL NDC z in [-1, 1]) */
+export function mat4Ortho(
+  left: number,
+  right: number,
+  bottom: number,
+  top: number,
+  near: number,
+  far: number,
+): Float32Array {
+  const rl = 1 / Math.max(1e-6, right - left);
+  const tb = 1 / Math.max(1e-6, top - bottom);
+  const fn = 1 / Math.max(1e-6, far - near);
+  const out = new Float32Array(16);
+  out[0] = 2 * rl;
+  out[5] = 2 * tb;
+  out[10] = -2 * fn;
+  out[12] = -(right + left) * rl;
+  out[13] = -(top + bottom) * tb;
+  out[14] = -(far + near) * fn;
+  out[15] = 1;
+  return out;
+}
+
+/**
+ * Computes an exact singularity-free orthonormal camera basis from spherical
+ * orbit angles (yaw, pitch). Remains well-defined at exact ±π/2 poles so
+ * true top-down (+Y) and bottom-up (-Y) views have zero gimbal lock.
+ */
+export function computeCameraBasis(
+  yaw: number,
+  pitch: number,
+): {
+  dir: [number, number, number];
+  right: [number, number, number];
+  up: [number, number, number];
+} {
+  const cosP = Math.cos(pitch);
+  const sinP = Math.sin(pitch);
+  const cosY = Math.cos(yaw);
+  const sinY = Math.sin(yaw);
+  return {
+    dir: [cosP * sinY, sinP, cosP * cosY],
+    right: [cosY, 0, -sinY],
+    up: [-sinP * sinY, cosP, -sinP * cosY],
+  };
+}
+
 /** Column-major 4x4 lookAt matrix */
 export function mat4LookAt(
   eye: [number, number, number],

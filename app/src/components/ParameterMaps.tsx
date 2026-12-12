@@ -183,7 +183,7 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
       }
     }
 
-    // Colormap-aware borders: green/blue on warm & grayscale maps; white BG + haloed magenta FG on Viridis/Turbo/Cividis
+    // Colormap-aware borders: green/blue on grayscale; white BG + haloed magenta FG on Viridis/Cividis/Turbo
     if (regions) {
       const overlay = getColormapOverlayStyle(colormap);
       const drawBorder = (targetCode: number, stroke: string, widthPxBorder: number) => {
@@ -408,22 +408,33 @@ export const ParameterMaps: React.FC<ParameterMapsProps> = ({
         <div className="btn-row">
           {hasMultipleSlices && (
             <span className="check-row-with-help">
-              <label className="check-row" style={{ fontSize: 11, textTransform: 'none' }}>
+              <label
+                className="toggle-switch"
+                title={
+                  lockStackScale
+                    ? 'Stack scale: colormap min/max locked across all slices'
+                    : 'Slice scale: colormap min/max auto-stretched per slice'
+                }
+              >
                 <input
                   type="checkbox"
+                  role="switch"
+                  aria-label="Colormap scale mode"
                   checked={lockStackScale}
                   onChange={onToggleLockStackScale}
                 />
-                Lock scale across stack
+                <span className="toggle-track" aria-hidden="true">
+                  <span className="toggle-thumb" />
+                </span>
+                <span className="toggle-label">{lockStackScale ? 'Stack' : 'Slice'}</span>
               </label>
-              <HelpTip title="Lock Scale Across Stack">
-                Fixes each parameter&apos;s colormap min/max to the global range across all loaded
-                Z-slices so colors stay directly comparable as you step through Z. Uncheck to
-                auto-stretch each slice individually.
+              <HelpTip title="Slice vs. Stack Scale">
+                <strong>Stack</strong> fixes each parameter&apos;s colormap min/max to the global
+                range across all loaded Z-slices so colors stay directly comparable as you step
+                through Z. <strong>Slice</strong> auto-stretches each slice individually.
               </HelpTip>
             </span>
           )}
-          <span className="muted mono">{mapSizePx} px</span>
           <span className="muted">Colormap:</span>
           <select
             aria-label="Colormap"

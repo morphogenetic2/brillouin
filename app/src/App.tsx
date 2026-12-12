@@ -53,7 +53,7 @@ import {
   IconStats,
 } from './components/Icons';
 import { ParameterMaps } from './components/ParameterMaps';
-import { ResultsPanel, StatsTabContent } from './components/ResultsPanel';
+import { ExportsPanel, ResultsPanel, StatsTabContent } from './components/ResultsPanel';
 import { SpectrumModal, type SpectrumPointContext } from './components/SpectrumModal';
 import { ToolsPanel } from './components/ToolsPanel';
 import { Voxel3DModal } from './components/Voxel3DModal';
@@ -2289,7 +2289,7 @@ export const App: React.FC = () => {
       </header>
 
       <main className="workspace-grid">
-        {/* Left Column: Slices, Batch, Review Queue, Skipped */}
+        {/* Left Column: Slices, Batch, Review Queue, Exports, Skipped */}
         <aside className="left-col">
           <div className="panel">
             <div className="panel-title">
@@ -2481,6 +2481,71 @@ export const App: React.FC = () => {
               Mark reviewed
             </button>
           </div>
+
+          <ExportsPanel
+            hasSlices={slices.length > 0}
+            hasSelectedSlice={Boolean(selectedSlice)}
+            isComputing={isBusy || anyAnalyzing}
+            dismissBf={selectedMapOnly}
+            geom={selectedSlice?.geom ?? null}
+            regions={selectedSlice?.regions ?? null}
+            hasMask={Boolean(selectedSlice?.foregroundMask)}
+            onExportResultsCsv={handleExportResultsCsv}
+            onExportCellsCsv={handleExportCellsCsv}
+            onExportMaskPng={() => {
+              if (selectedSlice?.foregroundMask) {
+                void exportMaskPng(
+                  selectedSlice.foregroundMask,
+                  selectedSlice.maskWidth,
+                  selectedSlice.maskHeight,
+                  selectedSlice.id,
+                );
+              }
+            }}
+            onExportRegionMapPng={() => {
+              if (selectedSlice?.geom && selectedSlice.regions) {
+                void exportRegionMapPng(selectedSlice.regions, selectedSlice.geom, selectedSlice.id);
+              }
+            }}
+            onExportOverlayPng={() => {
+              if (selectedSlice) {
+                const activeParam = effectiveViewerParamMap;
+                void exportOverlayPng(
+                  selectedSlice.bfRgba,
+                  selectedMapOnly ? selectedSlice.maskWidth : selectedSlice.width,
+                  selectedMapOnly ? selectedSlice.maskHeight : selectedSlice.height,
+                  selectedSlice.geom,
+                  selectedSlice.regions,
+                  selectedSlice.foregroundMask,
+                  selectedSlice.excludeMask,
+                  {
+                    cropToScan: selectedMapOnly ? true : cropToScan,
+                    dismissBf: selectedMapOnly,
+                    paramData: activeParam ? selectedSlice.maps[activeParam] : null,
+                    paramRange:
+                      activeParam && lockStackScale ? stackRanges[activeParam] : null,
+                    colormap,
+                    showMask,
+                    showRegions,
+                    showCentres,
+                  },
+                  selectedSlice.id,
+                );
+              }
+            }}
+            onExportCroppedPng={() => {
+              if (selectedSlice?.geom) {
+                void exportCroppedBfPng(
+                  selectedSlice.bfRgba,
+                  selectedSlice.width,
+                  selectedSlice.height,
+                  selectedSlice.geom,
+                  selectedSlice.id,
+                );
+              }
+            }}
+            onExportSessionJson={handleSaveSession}
+          />
 
           {skipped.length > 0 && (
             <div className="panel">
@@ -2772,73 +2837,11 @@ export const App: React.FC = () => {
       </main>
 
       <ResultsPanel
-        hasSlices={slices.length > 0}
-        hasSelectedSlice={Boolean(selectedSlice)}
-        isComputing={isBusy || anyAnalyzing}
-        dismissBf={selectedMapOnly}
-        geom={selectedSlice?.geom ?? null}
-        regions={selectedSlice?.regions ?? null}
-        hasMask={Boolean(selectedSlice?.foregroundMask)}
         summaryRows={summaryRows}
         selectedSliceId={selectedId}
         selectedSliceIds={selectedIds}
         onSelectSlice={handleSelectSliceClick}
         onContextMenuSlice={openSliceContextMenu}
-        onExportResultsCsv={handleExportResultsCsv}
-        onExportCellsCsv={handleExportCellsCsv}
-        onExportMaskPng={() => {
-          if (selectedSlice?.foregroundMask) {
-            void exportMaskPng(
-              selectedSlice.foregroundMask,
-              selectedSlice.maskWidth,
-              selectedSlice.maskHeight,
-              selectedSlice.id,
-            );
-          }
-        }}
-        onExportRegionMapPng={() => {
-          if (selectedSlice?.geom && selectedSlice.regions) {
-            void exportRegionMapPng(selectedSlice.regions, selectedSlice.geom, selectedSlice.id);
-          }
-        }}
-        onExportOverlayPng={() => {
-          if (selectedSlice) {
-            const activeParam = effectiveViewerParamMap;
-            void exportOverlayPng(
-              selectedSlice.bfRgba,
-              selectedMapOnly ? selectedSlice.maskWidth : selectedSlice.width,
-              selectedMapOnly ? selectedSlice.maskHeight : selectedSlice.height,
-              selectedSlice.geom,
-              selectedSlice.regions,
-              selectedSlice.foregroundMask,
-              selectedSlice.excludeMask,
-              {
-                cropToScan: selectedMapOnly ? true : cropToScan,
-                dismissBf: selectedMapOnly,
-                paramData: activeParam ? selectedSlice.maps[activeParam] : null,
-                paramRange:
-                  activeParam && lockStackScale ? stackRanges[activeParam] : null,
-                colormap,
-                showMask,
-                showRegions,
-                showCentres,
-              },
-              selectedSlice.id,
-            );
-          }
-        }}
-        onExportCroppedPng={() => {
-          if (selectedSlice?.geom) {
-            void exportCroppedBfPng(
-              selectedSlice.bfRgba,
-              selectedSlice.width,
-              selectedSlice.height,
-              selectedSlice.geom,
-              selectedSlice.id,
-            );
-          }
-        }}
-        onExportSessionJson={handleSaveSession}
       />
 
       {show3DModal && slices.length >= 2 && (

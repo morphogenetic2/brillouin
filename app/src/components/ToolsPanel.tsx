@@ -242,7 +242,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
             disabled={dis}
             onClick={() => onChangeMaskTarget('foreground')}
           >
-            Paint Foreground
+            Foreground
           </button>
           <button
             type="button"
@@ -250,7 +250,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
             disabled={dis}
             onClick={() => onChangeMaskTarget('excluded')}
           >
-            Paint Exclude
+            Excluded
           </button>
         </div>
 
@@ -364,12 +364,12 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
           <span className="title-with-help">
             Grid Preview &amp; Erosion
             <HelpTip title="Mask-to-Grid Projection Modes">
-              <strong>Coverage cutoff:</strong> Marks a scan cell Foreground when the fraction of
-              masked brightfield pixels inside that cell is &ge; the cutoff slider.
+              <strong>Direct:</strong> Marks a scan cell Foreground when the fraction of masked
+              brightfield pixels inside that cell is &ge; the cutoff slider.
               <br />
-              <strong>Fiji bilinear:</strong> Downsamples the binary mask (0 / 255) to the map
-              grid via bilinear averaging—only pure <span className="mono">255</span> cells stay
-              Foreground, <span className="mono">0</span> stays Background, and aliased edge cells (
+              <strong>Bilinear:</strong> Downsamples the binary mask (0 / 255) to the map grid via
+              bilinear averaging—only pure <span className="mono">255</span> cells stay Foreground,{' '}
+              <span className="mono">0</span> stays Background, and aliased edge cells (
               <span className="mono">1–254</span>) become Excluded.
             </HelpTip>
           </span>
@@ -383,16 +383,16 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
             title="Classify each cell by fractional mask coverage vs cutoff slider"
             onClick={() => onChangeSettings({ maskDownsampleMode: 'coverage' })}
           >
-            Coverage cutoff
+            Direct
           </button>
           <button
             type="button"
             className={settings.maskDownsampleMode === 'fiji-bilinear' ? 'active' : ''}
             disabled={dis}
-            title="Fiji bilinear downsample to map size (8-bit): 255 = FG, 1–254 = Excluded, 0 = BG"
+            title="Bilinear downsample to map size (8-bit): 255 = FG, 1–254 = Excluded, 0 = BG"
             onClick={() => onChangeSettings({ maskDownsampleMode: 'fiji-bilinear' })}
           >
-            Fiji bilinear
+            Bilinear
           </button>
         </div>
 
@@ -492,7 +492,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
             disabled={dis}
             onChange={(e) => onChangeSettings({ excludeOuterRing: e.target.checked })}
           />
-          Exclude outermost ring
+          Exclude external border
         </label>
 
         <button type="button" className="small" disabled={dis} onClick={onApplySettingsToAllUntouched}>

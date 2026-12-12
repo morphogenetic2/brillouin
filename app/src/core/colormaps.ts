@@ -2,16 +2,12 @@ import type { ColormapName } from './types';
 
 export const COLORMAP_OPTIONS: readonly { value: ColormapName; label: string }[] = [
   { value: 'viridis', label: 'Viridis' },
-  { value: 'inferno', label: 'Inferno' },
-  { value: 'magma', label: 'Magma' },
-  { value: 'plasma', label: 'Plasma' },
   { value: 'cividis', label: 'Cividis (Colorblind-safe)' },
-  { value: 'rocket', label: 'Rocket' },
   { value: 'turbo', label: 'Turbo' },
   { value: 'gray', label: 'Grayscale (Perceptual)' },
 ];
 
-// Key stops for perceptually uniform scientific colormaps (Matplotlib, Seaborn, Google Turbo)
+// Key stops for perceptually uniform scientific colormaps (Matplotlib, Google Turbo)
 const VIRIDIS_STOPS: readonly [number, number, number][] = [
   [68, 1, 84],
   [72, 40, 120],
@@ -23,48 +19,6 @@ const VIRIDIS_STOPS: readonly [number, number, number][] = [
   [109, 205, 89],
   [180, 222, 44],
   [253, 231, 37],
-];
-
-const INFERNO_STOPS: readonly [number, number, number][] = [
-  [0, 0, 4],
-  [27, 12, 65],
-  [74, 12, 107],
-  [120, 28, 109],
-  [165, 44, 96],
-  [207, 68, 70],
-  [237, 105, 37],
-  [251, 155, 6],
-  [247, 209, 61],
-  [244, 236, 118],
-  [252, 255, 164],
-];
-
-const MAGMA_STOPS: readonly [number, number, number][] = [
-  [0, 0, 4],
-  [24, 15, 61],
-  [68, 15, 118],
-  [114, 31, 129],
-  [158, 47, 127],
-  [205, 64, 113],
-  [241, 96, 93],
-  [253, 149, 103],
-  [254, 198, 138],
-  [252, 234, 179],
-  [252, 253, 191],
-];
-
-const PLASMA_STOPS: readonly [number, number, number][] = [
-  [13, 8, 135],
-  [65, 4, 157],
-  [106, 0, 168],
-  [143, 13, 164],
-  [177, 42, 144],
-  [204, 71, 120],
-  [225, 100, 98],
-  [242, 132, 75],
-  [252, 166, 54],
-  [252, 206, 37],
-  [240, 249, 33],
 ];
 
 const CIVIDIS_STOPS: readonly [number, number, number][] = [
@@ -79,20 +33,6 @@ const CIVIDIS_STOPS: readonly [number, number, number][] = [
   [204, 187, 105],
   [233, 210, 87],
   [253, 234, 69],
-];
-
-const ROCKET_STOPS: readonly [number, number, number][] = [
-  [3, 5, 26],
-  [34, 19, 49],
-  [72, 28, 72],
-  [112, 31, 87],
-  [154, 28, 91],
-  [194, 31, 81],
-  [226, 57, 66],
-  [242, 103, 73],
-  [245, 148, 107],
-  [247, 194, 161],
-  [250, 235, 221],
 ];
 
 const TURBO_STOPS: readonly [number, number, number][] = [
@@ -147,19 +87,15 @@ function buildPerceptualGrayLut(): Uint8Array {
 
 const LUTS: Record<ColormapName, Uint8Array> = {
   viridis: buildLut(VIRIDIS_STOPS),
-  inferno: buildLut(INFERNO_STOPS),
-  magma: buildLut(MAGMA_STOPS),
-  plasma: buildLut(PLASMA_STOPS),
   cividis: buildLut(CIVIDIS_STOPS),
-  rocket: buildLut(ROCKET_STOPS),
   turbo: buildLut(TURBO_STOPS),
   gray: buildPerceptualGrayLut(),
 };
 
 /**
  * Returns high-contrast overlay colors tailored to the active colormap:
- * - Warm & grayscale maps (no green/cyan): vivid green FG + sky-blue BG
- * - Cool/rainbow maps (Viridis, Turbo, Cividis): vivid magenta FG + white BG grid
+ * - Grayscale map: vivid green FG + sky-blue BG
+ * - Color maps (Viridis, Cividis, Turbo): vivid magenta FG + white BG grid
  */
 export function getColormapOverlayStyle(colormap: ColormapName): {
   useGreenBlue: boolean;
@@ -167,13 +103,7 @@ export function getColormapOverlayStyle(colormap: ColormapName): {
   fgRgb: readonly [number, number, number];
   bgBorderRgba: string;
 } {
-  if (
-    colormap === 'gray' ||
-    colormap === 'inferno' ||
-    colormap === 'magma' ||
-    colormap === 'plasma' ||
-    colormap === 'rocket'
-  ) {
+  if (colormap === 'gray') {
     return {
       useGreenBlue: true,
       fgHex: '#22c55e',
@@ -192,7 +122,7 @@ export function getColormapOverlayStyle(colormap: ColormapName): {
 export function sampleColormap(name: ColormapName, t: number): [number, number, number] {
   const clamped = Math.max(0, Math.min(1, t));
   const idx = Math.round(clamped * 255) * 3;
-  const lut = LUTS[name];
+  const lut = LUTS[name] ?? LUTS.viridis;
   return [lut[idx]!, lut[idx + 1]!, lut[idx + 2]!];
 }
 
