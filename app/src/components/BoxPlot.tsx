@@ -1,9 +1,4 @@
-import React, { useMemo, useState } from 'react';
-import {
-  computeTwoSampleTTest,
-  formatPValue,
-  type TTestVariant,
-} from '../core/statistics';
+import React from 'react';
 import type { BoxPlotStats, ParameterKey, SliceBoxPlots, SliceStats } from '../core/types';
 import { HelpTip } from './HelpTip';
 
@@ -19,8 +14,6 @@ const PARAM_LABELS: Record<ParameterKey, string> = {
   fwhm: 'FWHM (GHz)',
   amplitude: 'Amplitude (a.u.)',
 };
-
-const SHOW_TTEST_KEY = 'bma_show_cell_ttest';
 
 const PARAM_UNITS: Record<ParameterKey, string> = {
   shift: 'GHz',
@@ -43,17 +36,6 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
   selectedParam,
   onSelectParam,
 }) => {
-  const [tTestVariant, setTTestVariant] = useState<TTestVariant>('student');
-  // Cell-level t-test is an advanced, collapsed view: cells are not independent samples
-  const [showTTest, setShowTTest] = useState(
-    () => localStorage.getItem(SHOW_TTEST_KEY) === '1',
-  );
-  const toggleTTest = () =>
-    setShowTTest((v) => {
-      localStorage.setItem(SHOW_TTEST_KEY, v ? '0' : '1');
-      return !v;
-    });
-
   const fg = boxPlots?.[selectedParam]?.foreground ?? null;
   const bg = boxPlots?.[selectedParam]?.background ?? null;
   const hasFg = Boolean(
@@ -73,14 +55,6 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
       Number.isFinite(bg.q1) &&
       Number.isFinite(bg.q3) &&
       Number.isFinite(bg.median),
-  );
-
-  const fgStats = stats?.foreground?.[selectedParam] ?? null;
-  const bgStats = stats?.background?.[selectedParam] ?? null;
-
-  const tTest = useMemo(
-    () => computeTwoSampleTTest(fgStats, bgStats, tTestVariant),
-    [fgStats, bgStats, tTestVariant],
   );
 
   const vals: number[] = [];
@@ -103,7 +77,7 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
   const h = 224;
   const padL = 70;
   const padR = 20;
-  const padT = tTest && showTTest ? 32 : 16;
+  const padT = 16;
   const padB = 38;
   const plotH = h - padT - padB;
   const yLabelY = padT + plotH / 2;
@@ -220,7 +194,6 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
   };
 
   const ticks = 4;
-  const isSignificant = Boolean(tTest && tTest.pValue < 0.05);
   const supRaw = stats?.superiority?.[selectedParam];
   const superiority = supRaw !== undefined && Number.isFinite(supRaw) ? supRaw : null;
   const diffDigits = selectedParam === 'amplitude' ? 2 : 4;
@@ -283,29 +256,6 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
             {PARAM_LABELS[selectedParam]}
           </text>
 
-          {/* FG vs BG significance bracket (only when both FG and BG are selected) */}
-          {hasFg && hasBg && tTest && showTTest && (
-            <g>
-              <path
-                d={`M ${fgX} 24 V 19 H ${bgX} V 24`}
-                fill="none"
-                stroke={isSignificant ? '#38bdf8' : '#64748b'}
-                strokeWidth={1.3}
-              />
-              <text
-                x={(fgX + bgX) / 2}
-                y={14}
-                textAnchor="middle"
-                fill={isSignificant ? '#7dd3fc' : '#94a3b8'}
-                fontSize={10}
-                fontWeight={600}
-                className="mono"
-              >
-                {tTest.significance}
-              </text>
-            </g>
-          )}
-
           {hasData ? (
             <>
               {hasFg && renderBox(fg, fgX, '#22c55e', 'Foreground')}
@@ -337,8 +287,9 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
                 cell is higher: 50% means the two regions overlap completely, 100% (or 0%) means
                 they do not overlap at all.
                 <br />
-                To compare conditions, use one value per spheroid (the <em>Per-stack summary</em>{' '}
-                and <span className="mono">stacks.csv</span>), not cell-level p-values.
+                These describe one map. To compare conditions, take one value per spheroid
+                (e.g. its median Δ) into your statistics software; map cells are not independent
+                samples.
               </HelpTip>
             </span>
           </div>
@@ -367,115 +318,6 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
             <div className="ttest-empty muted">Needs both Foreground and Background cells.</div>
           )}
 
-          <button
-            type="button"
-            className="advanced-toggle ttest-advanced-toggle"
-            aria-expanded={showTTest}
-            onClick={toggleTTest}
-          >
-            <span className="stack-chevron">{showTTest ? '▾' : '▸'}</span>
-            Cell-level t-test (advanced)
-          </button>
-
-          {showTTest && (
-            <div className="ttest-advanced">
-              <div className="ttest-warning">
-                Treats every map cell as an independent sample. Neighbouring cells overlap and
-                share one specimen, so these p-values are far smaller than the evidence supports.
-                Do not report them as a comparison of conditions.
-              </div>
-              <div className="ttest-header">
-                <span className="ttest-title title-with-help">
-                  {tTestVariant === 'student' ? "Student's t-test" : "Welch's t-test"}
-                  <HelpTip title="Student's vs. Welch's t-test">
-                    Two-tailed independent test comparing <strong>Foreground vs. Background</strong>{' '}
-                    means for the selected parameter.
-                    <br />
-                    <strong>Student</strong> assumes equal variances (pooled SD).{' '}
-                    <strong>Welch</strong> allows unequal variances and sample sizes—often preferred
-                    when cells have higher variance than the surrounding medium.
-                    <br />
-                    <em>Note:</em> Pixel-level tests treat each scan point as independent; dense
-                    oversampled maps may have spatial correlation between neighbouring points.
-                  </HelpTip>
-                </span>
-                <div className="ttest-variant-toggle" role="group" aria-label="t-test variance assumption">
-                  <button
-                    type="button"
-                    className={`small${tTestVariant === 'student' ? ' active' : ''}`}
-                    title="Two-sample Student's t-test (pooled variance)"
-                    onClick={() => setTTestVariant('student')}
-                  >
-                    Student
-                  </button>
-                  <button
-                    type="button"
-                    className={`small${tTestVariant === 'welch' ? ' active' : ''}`}
-                    title="Two-sample Welch's t-test (unequal variances)"
-                    onClick={() => setTTestVariant('welch')}
-                  >
-                    Welch
-                  </button>
-                </div>
-              </div>
-
-              <div className="ttest-subtitle">
-                <span style={{ color: 'var(--fg-color)', fontWeight: 600 }}>FG</span>
-                <span className="muted"> vs </span>
-                <span style={{ color: 'var(--bg-color)', fontWeight: 600 }}>BG</span>
-                <span className="muted"> • two-tailed</span>
-              </div>
-
-              {tTest ? (
-                <>
-                  <div className="ttest-pvalue-box">
-                    <div className="ttest-pvalue-label">p-value</div>
-                    <div className="ttest-pvalue-row">
-                      <span
-                        className={`ttest-pvalue-val mono${isSignificant ? ' sig' : ''}`}
-                        title={`Exact p = ${tTest.pValue}`}
-                      >
-                        {formatPValue(tTest.pValue)}
-                      </span>
-                      <span className={`ttest-sig-pill${isSignificant ? ' sig' : ''}`}>
-                        {tTest.significance}
-                      </span>
-                    </div>
-                  </div>
-
-                  <dl className="ttest-metrics mono">
-                    <div>
-                      <dt>t</dt>
-                      <dd>
-                        {Number.isFinite(tTest.t)
-                          ? tTest.t.toFixed(3)
-                          : tTest.t > 0
-                            ? '+∞'
-                            : '−∞'}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>df</dt>
-                      <dd>
-                        {tTestVariant === 'student' ? Math.round(tTest.df) : tTest.df.toFixed(1)}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Δ Mean</dt>
-                      <dd title={`FG − BG (${PARAM_UNITS[selectedParam]})`}>
-                        {tTest.diffMean >= 0 ? '+' : ''}
-                        {tTest.diffMean.toFixed(diffDigits)}
-                      </dd>
-                    </div>
-                  </dl>
-                </>
-              ) : (
-                <div className="ttest-empty muted">
-                  Need N ≥ 2 finite points in both FG and BG.
-                </div>
-              )}
-            </div>
-          )}
         </div>
       </div>
     </div>

@@ -277,8 +277,6 @@ export interface SessionFile {
    * ops are migrated when parsed (see parseSession).
    */
   baseRegion?: 'background';
-  /** Experimental condition label per stack key (e.g. "stack:<first slice id>" -> "control"). */
-  stackConditions?: Record<string, string>;
   slices: Record<string, SessionSliceEntry>;
   /** Parse-only: ids of legacy slices restored in manual (start unselected) mode. */
   legacyManualSlices?: string[];

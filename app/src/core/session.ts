@@ -257,21 +257,13 @@ function validateFrame(raw: unknown): FrameRect | null {
 
 export function serializeSession(
   slices: Record<string, SessionSliceEntry>,
-  options?: {
-    dismissBf?: boolean;
-    stackMode?: 'position' | 'single';
-    stackConditions?: Record<string, string>;
-  },
+  options?: { dismissBf?: boolean; stackMode?: 'position' | 'single' },
 ): string {
-  const conditions = Object.fromEntries(
-    Object.entries(options?.stackConditions ?? {}).filter(([, v]) => v.trim() !== ''),
-  );
   const payload: SessionFile = {
     version: 1,
     baseRegion: 'background',
     ...(options?.dismissBf !== undefined ? { dismissBf: options.dismissBf } : {}),
     ...(options?.stackMode !== undefined ? { stackMode: options.stackMode } : {}),
-    ...(Object.keys(conditions).length > 0 ? { stackConditions: conditions } : {}),
     slices,
   };
   return JSON.stringify(payload, null, 2);
@@ -386,21 +378,6 @@ export function parseSession(jsonText: string): SessionFile {
     };
   }
 
-  let stackConditions: Record<string, string> | undefined;
-  if (root.stackConditions !== undefined) {
-    const sc = root.stackConditions;
-    if (!sc || typeof sc !== 'object' || Array.isArray(sc)) {
-      throw new Error('Malformed session file: stackConditions must be an object');
-    }
-    stackConditions = {};
-    for (const [k, v] of Object.entries(sc as Record<string, unknown>)) {
-      if (typeof v !== 'string') {
-        throw new Error(`Malformed session file: stackConditions.${k} must be a string`);
-      }
-      if (v.trim() !== '') stackConditions[k] = v.slice(0, 200);
-    }
-  }
-
   return {
     version: 1,
     baseRegion: 'background',
@@ -408,7 +385,6 @@ export function parseSession(jsonText: string): SessionFile {
     ...(root.stackMode === 'position' || root.stackMode === 'single'
       ? { stackMode: root.stackMode }
       : {}),
-    ...(stackConditions ? { stackConditions } : {}),
     slices: outSlices,
     ...(legacyManualSlices.length > 0 ? { legacyManualSlices } : {}),
   };

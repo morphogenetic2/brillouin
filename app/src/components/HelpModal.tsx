@@ -108,9 +108,8 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                   <p>
                     Right-click any cell on the viewer or parameter maps to inspect its raw &amp;
                     Lorentzian-fitted Brillouin spectrum. Open the <em>Stats</em> tab for per-region
-                    medians, box plots and FG − BG differences, label stacks with a condition in the{' '}
-                    <em>Per-stack summary</em>, or click{' '}
-                    <em>3D Explorer</em> for multi-slice Z-stacks.
+                    medians, box plots and FG − BG differences, or click <em>3D Explorer</em> for
+                    multi-slice Z-stacks.
                   </p>
                 </li>
                 <li>
@@ -193,7 +192,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
               </div>
 
               <div className="help-card">
-                <h4>Statistics: describing maps and comparing conditions</h4>
+                <h4>Statistics: describing maps</h4>
                 <ul>
                   <li>
                     <strong>Per slice:</strong> median and interquartile range (robust to edge cells
@@ -207,23 +206,10 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                     cell pairs in which FG is higher (50% = full overlap).
                   </li>
                   <li>
-                    <strong>Comparing conditions:</strong> map cells are not independent samples, so
-                    cell-level p-values overstate significance. Label each stack in the{' '}
-                    <em>Per-stack summary</em>, export <span className="mono">stacks.csv</span> (one
-                    value per spheroid: median over slices of FG − BG) and test those values (Welch
-                    t-test, or Mann-Whitney for small groups) with <em>n</em> = spheroids, ideally
-                    from independent experiments.
-                  </li>
-                  <li>
-                    <strong>Compare conditions:</strong> a SuperPlot of the labelled stacks (large
-                    markers = analysis units, small dots = the level below, colour and shape = experiment
-                    day) with Welch and Mann-Whitney tests against a reference condition, Holm-adjusted
-                    for several comparisons. Choose <em>Unit: Day</em> when stacks come from several
-                    days. With 3 vs 3 units, Mann-Whitney cannot go below p = 0.10.
-                  </li>
-                  <li>
-                    <strong>Cell-level t-test:</strong> still available under <em>Advanced</em> in the
-                    box-plot card for exploration, with the caveat above.
+                    <strong>Comparing conditions</strong> is done outside the app: map cells are not
+                    independent samples, so take one value per spheroid (e.g. the median Δ of its
+                    slices from <span className="mono">results.csv</span>) and test those, with{' '}
+                    <em>n</em> = spheroids.
                   </li>
                 </ul>
               </div>

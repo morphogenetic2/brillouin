@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildBatchPlan } from './core/batch';
 import { buildCellsCsv, buildResultsCsv } from './core/exports';
-import { buildStacksCsv, summarizeStack, type StackSummaryRow } from './core/stackSummary';
 import { computeAutoFitCentreFrame, frameAtFitCentre } from './core/geometry';
 import {
   getLastThreshold,
@@ -86,15 +85,6 @@ import { WorkflowSteps } from './components/WorkflowSteps';
 import { installHoverWheelControls } from './utils/wheelControls';
 import type { AnalyzeSlicePayload } from './worker/protocol';
 import { AnalysisWorkerClient } from './worker/workerClient';
-
-/**
- * Calendar day (YYYY-MM-DD) of an acquisition. Folder timestamps are parsed with Date.UTC from the
- * folder's wall-clock time, so read them back with UTC getters (local getters could shift the day).
- */
-function experimentDay(timestampMs: number | undefined): string {
-  if (timestampMs === undefined || !Number.isFinite(timestampMs)) return '';
-  return new Date(timestampMs).toISOString().slice(0, 10);
-}
 
 function describeStackForExport(stack: SliceStack | undefined): string {
   if (!stack) return '';
@@ -338,23 +328,6 @@ export const App: React.FC = () => {
   // Z-stack grouping: acquisitions at the same stage position and scan step form one stack.
   const [stackMode, setStackMode] = useState<StackMode>('position');
   const [collapsedStacks, setCollapsedStacks] = useState<ReadonlySet<string>>(() => new Set());
-  // Experimental condition per stack key, for the per-stack summary and stacks.csv (saved in sessions)
-  const [stackConditions, setStackConditions] = useState<Record<string, string>>({});
-  const [stackReviewedOnly, setStackReviewedOnly] = useState(
-    () => localStorage.getItem('bma_stack_reviewed_only') === '1',
-  );
-  const handleChangeStackReviewedOnly = useCallback((v: boolean) => {
-    setStackReviewedOnly(v);
-    localStorage.setItem('bma_stack_reviewed_only', v ? '1' : '0');
-  }, []);
-  const handleChangeStackCondition = useCallback((key: string, condition: string) => {
-    setStackConditions((prev) => {
-      const next = { ...prev };
-      if (condition === '') delete next[key];
-      else next[key] = condition;
-      return next;
-    });
-  }, []);
   // Grouping only depends on per-slice metadata, not on analysis results, so key the memo on that
   const stackInputsKey = slices
     .map((s) => `${s.id}|${s.xAbs}|${s.yAbs}|${s.zAbs}|${s.stepMm}|${s.nx}|${s.ny}`)
@@ -1795,7 +1768,7 @@ export const App: React.FC = () => {
       map[s.id] = entry;
     }
     downloadTextFile(
-      serializeSession(map, { dismissBf, stackMode, stackConditions }),
+      serializeSession(map, { dismissBf, stackMode }),
       'brillouin_session.json',
       'application/json',
     );
@@ -1820,9 +1793,6 @@ export const App: React.FC = () => {
   const restoreSession = async (session: ReturnType<typeof parseSession>) => {
     if (session.stackMode) {
       setStackMode(session.stackMode);
-    }
-    if (session.stackConditions) {
-      setStackConditions(session.stackConditions);
     }
     const dismissBfChanged =
       typeof session.dismissBf === 'boolean' && session.dismissBf !== dismissBfRef.current;
@@ -2454,49 +2424,6 @@ export const App: React.FC = () => {
     });
   }, [selectedSlice, selectedMeta, selectedMapOnly]);
 
-  // One row per stack (spheroid / stage position) for comparisons between conditions
-  const stackSummaryRows = useMemo<StackSummaryRow[]>(
-    () =>
-      stacks.map((st) => {
-        const members = st.sliceIds
-          .map((id) => slices.find((s) => s.id === id))
-          .filter((s): s is SliceRecord => Boolean(s));
-        return summarizeStack(
-          {
-            key: st.key,
-            label: st.index > 0 ? st.label : `Single scan ${st.sliceIds[0] ?? ''}`,
-            position: `${formatStackPosition(st)}; ${formatStackGrid(st)}`,
-            condition: stackConditions[st.key] ?? '',
-            day: experimentDay(members[0]?.timestampMs),
-            zMin: st.zMin,
-            zMax: st.zMax,
-            slices: members.map((s) => ({
-              id: s.id,
-              zAbs: s.zAbs,
-              reviewed: s.reviewed,
-              flagged: sliceMeta.get(s.id)?.status === 'flagged',
-              stats: s.stats,
-              boxPlots: s.boxPlots,
-            })),
-          },
-          stackReviewedOnly,
-        );
-      }),
-    [stacks, slices, sliceMeta, stackConditions, stackReviewedOnly],
-  );
-
-  const handleExportStacksCsv = () => {
-    downloadTextFile(buildStacksCsv(stackSummaryRows, stackReviewedOnly), 'stacks.csv');
-    const used = stackSummaryRows.filter((r) => r.nSlicesUsed > 0).length;
-    showToast(`Exported stacks.csv (${used} of ${stackSummaryRows.length} stacks with data)`);
-  };
-
-  const handleSelectStack = (key: string) => {
-    const st = stacks.find((x) => x.key === key);
-    const first = st?.sliceIds[0];
-    if (first) handleSelectSliceClick(first);
-  };
-
   const summaryRows = useMemo(
     () =>
       // Z profiles and the summary table describe the active stack only
@@ -2731,14 +2658,6 @@ export const App: React.FC = () => {
                           <span className="stack-header-top">
                             <span className="stack-chevron">{collapsed ? '▸' : '▾'}</span>
                             <span className="stack-name">{st.label}</span>
-                            {stackConditions[st.key] && (
-                              <span
-                                className="stack-condition-chip"
-                                title={`Condition: ${stackConditions[st.key]}`}
-                              >
-                                {stackConditions[st.key]}
-                              </span>
-                            )}
                             <span className="stack-count mono">{st.sliceIds.length}</span>
                           </span>
                           <span className="stack-sub mono">
@@ -2941,7 +2860,6 @@ export const App: React.FC = () => {
             regions={selectedSlice?.regions ?? null}
             hasMask={Boolean(selectedSlice)}
             onExportResultsCsv={handleExportResultsCsv}
-            onExportStacksCsv={handleExportStacksCsv}
             onExportCellsCsv={handleExportCellsCsv}
             onExportMaskPng={() => {
               if (!selectedSlice) return;
@@ -3357,17 +3275,6 @@ export const App: React.FC = () => {
         selectedSliceIds={selectedIds}
         onSelectSlice={handleSelectSliceClick}
         onContextMenuSlice={openSliceContextMenu}
-        stackSummary={{
-          rows: stackSummaryRows,
-          singleStackMode: stackMode === 'single',
-          reviewedOnly: stackReviewedOnly,
-          onChangeReviewedOnly: handleChangeStackReviewedOnly,
-          onChangeCondition: handleChangeStackCondition,
-          activeStackKey: activeStack?.key ?? null,
-          onSelectStack: handleSelectStack,
-          onExportStacksCsv: handleExportStacksCsv,
-          isComputing: isBusy || anyAnalyzing,
-        }}
       />
 
       {show3DModal && activeStackSlices.length >= 2 && (
