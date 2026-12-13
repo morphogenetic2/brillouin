@@ -47,6 +47,8 @@ interface ToolsPanelProps {
   maskTarget: PaintTarget;
   /** What unpainted pixels count as on this slice (manual mode = 'unselected'). */
   baseRegion: BaseRegion;
+  /** Viewer overlay style, so the legend matches what is drawn. */
+  overlayStyle: 'clean' | 'classic';
   eraseMode: boolean;
   brushRadius: number;
   canUndo: boolean;
@@ -94,6 +96,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
   tool,
   maskTarget,
   baseRegion,
+  overlayStyle,
   eraseMode,
   brushRadius,
   canUndo,
@@ -692,16 +695,24 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
         <div className="divider" />
 
         <div className="legend-row">
-          <span>
-            <span className="legend-dot" style={{ background: 'var(--fg-color)' }} />
+          <span title={overlayStyle === 'clean' ? 'Foreground: marching-ants outline' : undefined}>
+            <span
+              className={`legend-dot${overlayStyle === 'clean' ? ' legend-dot-ants' : ''}`}
+              style={overlayStyle === 'clean' ? undefined : { background: 'var(--fg-color)' }}
+            />
             FG
           </span>
-          <span>
-            <span className="legend-dot" style={{ background: 'var(--bg-color)' }} />
+          <span title={overlayStyle === 'clean' ? 'Background: no overlay, the map shows through' : undefined}>
+            <span
+              className={`legend-dot${overlayStyle === 'clean' ? ' legend-dot-clear' : ''}`}
+              style={overlayStyle === 'clean' ? undefined : { background: 'var(--bg-color)' }}
+            />
             BG
           </span>
           <span title="Excluded or unselected cells: not in Foreground or Background statistics">
-            <span className="legend-dot legend-dot-hollow" />
+            <span
+              className={`legend-dot ${overlayStyle === 'clean' ? 'legend-dot-dimmed' : 'legend-dot-hollow'}`}
+            />
             Excluded
           </span>
           <span>

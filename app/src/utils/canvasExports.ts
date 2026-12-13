@@ -86,19 +86,11 @@ export async function exportRegionMapPng(
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  let hasFg = false;
-  let hasBg = false;
-  for (let k = 0; k < regions.length; k++) {
-    if (regions[k] === RegionCode.Foreground) hasFg = true;
-    else if (regions[k] === RegionCode.Background) hasBg = true;
-  }
-  const treatUnselectedAsBg = hasFg && !hasBg;
-
   for (let j = 0; j < geom.N; j++) {
     for (let i = 0; i < geom.N; i++) {
       const code = regions[j * geom.N + i];
       if (code === RegionCode.Foreground) ctx.fillStyle = '#22c55e';
-      else if (code === RegionCode.Background || (treatUnselectedAsBg && code === RegionCode.Unselected)) {
+      else if (code === RegionCode.Background) {
         ctx.fillStyle = '#3b82f6';
       } else if (code === RegionCode.Unselected) ctx.fillStyle = '#1e293b';
       else ctx.fillStyle = '#334155';

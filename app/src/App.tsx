@@ -51,7 +51,7 @@ import {
   type SliceStatus,
   type ThresholdSource,
 } from './core/types';
-import { BFViewer, type ViewerTool } from './components/BFViewer';
+import { BFViewer, type OverlayStyle, type ViewerTool } from './components/BFViewer';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -140,6 +140,13 @@ export const App: React.FC = () => {
   const [dismissBf, setDismissBf] = useState(false);
   const [showMask, setShowMask] = useState(false);
   const [showRegions, setShowRegions] = useState(true);
+  const [overlayStyle, setOverlayStyle] = useState<OverlayStyle>(() =>
+    localStorage.getItem('bma_overlay_style') === 'classic' ? 'classic' : 'clean',
+  );
+  const handleChangeOverlayStyle = useCallback((s: OverlayStyle) => {
+    setOverlayStyle(s);
+    localStorage.setItem('bma_overlay_style', s);
+  }, []);
   const [showCentres, setShowCentres] = useState(false);
   const [colormap, setColormap] = useState<ColormapName>('viridis');
   const [boxPlotParam, setBoxPlotParam] = useState<ParameterKey>('shift');
@@ -2992,6 +2999,8 @@ export const App: React.FC = () => {
             dismissBfHighlightKey={dismissBfHighlightKey}
             showMask={showMask}
             showRegions={showRegions}
+            overlayStyle={overlayStyle}
+            onChangeOverlayStyle={handleChangeOverlayStyle}
             showCentres={showCentres}
             viewerHeight={viewerHeight}
             activeParamMap={effectiveViewerParamMap}
@@ -3163,6 +3172,7 @@ export const App: React.FC = () => {
 
         {/* Right Column: Tools */}
         <ToolsPanel
+          overlayStyle={overlayStyle}
           hasSlice={Boolean(selectedSlice)}
           disabled={isBusy}
           settings={selectedSlice?.settings ?? DEFAULT_SLICE_SETTINGS}

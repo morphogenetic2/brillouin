@@ -17,6 +17,7 @@ import {
 } from '../core/types';
 
 export type ViewerTool = 'brush' | 'eraser' | 'marquee' | 'polygon' | 'lasso' | 'bucket';
+export type OverlayStyle = 'clean' | 'classic';
 
 function makeBucketCursor(dropHex: string): string {
   return `url("data:image/svg+xml,${encodeURIComponent(
@@ -259,6 +260,9 @@ interface BFViewerProps {
   activeParamRange: { min: number; max: number } | null;
   colormap: ColormapName;
   regionOpacity: number; // 0..1
+  /** 'clean': Background unmarked, Foreground as marching ants, excluded cells dimmed. */
+  overlayStyle: OverlayStyle;
+  onChangeOverlayStyle: (s: OverlayStyle) => void;
   mapOpacity?: number; // 0..1 (overlay alpha of parameter map over BF image)
   isBusy: boolean;
   isLoading?: boolean;
@@ -314,6 +318,8 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   activeParamRange,
   colormap,
   regionOpacity,
+  overlayStyle,
+  onChangeOverlayStyle,
   mapOpacity = 1,
   isBusy,
   isLoading = false,
@@ -373,6 +379,9 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     hasNanCells: boolean;
     fgContour: Path2D | null;
     bgContour: Path2D | null;
+    /** Cells to hatch: Background (classic) or excluded / unselected (clean). */
+    hatchRgb: readonly [number, number, number];
+    hatchAlpha: number;
   } | null>(null);
   // Cached composited static viewport: during Lasso/Brush/Marquee/Polygon/hover, renderNow() blits this
   // in 1 GPU drawImage instead of re-stroking contours/hatches/BF every frame.
@@ -401,6 +410,11 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   });
   const rafIdRef = useRef<number | null>(null);
   const renderNowRef = useRef<() => void>(() => {});
+  // Hold-to-peek (` key): hides all overlays without a React re-render of the canvas path
+  const peekRef = useRef(false);
+  const [peeking, setPeeking] = useState(false);
+  // Marching-ants phase only advances while the animation interval runs (off for reduced motion)
+  const antsAnimatedRef = useRef(false);
 
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
@@ -585,6 +599,11 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     const mapOverlay = getColormapOverlayStyle(colormap);
     const [fgR, fgG, fgB] = mapOverlay.fgRgb;
     const [bgR, bgG, bgB] = mapOverlay.bgRgb;
+    const clean = overlayStyle === 'clean';
+
+    // Clean style: Background (the default region) stays untouched so map values read true;
+    // cells left out of the statistics (excluded, edge gap, unpainted in manual mode) are dimmed.
+    const exFill = packRgba(2, 6, 23, Math.round(0.62 * 255));
 
     // Subtle interior fills so underlying Brillouin values stay clean and legible;
     // BG gets an additional GPU-tiled 45-deg diagonal hatch and both get crisp haloed borders.
@@ -622,6 +641,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     const shiftMap = maps?.shift ?? null;
     let hasFgCells = false;
     let hasBgCells = false;
+    let hasHatchCells = false;
     let hasNanCells = false;
 
     for (let j = 0; j < rows; j++) {
@@ -631,12 +651,21 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         const idx = mapRow + i;
         const code = regions[idx]!;
         if (code === RegionCode.Foreground) {
-          u32[dstRow + i] = fgFill;
+          if (!clean) u32[dstRow + i] = fgFill;
           hasFgCells = true;
         } else if (code === RegionCode.Background) {
-          u32[dstRow + i] = bgFill;
-          bgU32[dstRow + i] = solidWhite;
+          if (!clean) {
+            u32[dstRow + i] = bgFill;
+            bgU32[dstRow + i] = solidWhite;
+            hasHatchCells = true;
+          }
           hasBgCells = true;
+        } else if (code === RegionCode.Unselected) {
+          if (clean) {
+            u32[dstRow + i] = exFill;
+            bgU32[dstRow + i] = solidWhite;
+            hasHatchCells = true;
+          }
         } else if (code === RegionCode.NoData) {
           u32[dstRow + i] = ndFill;
           hasNanCells = true;
@@ -648,7 +677,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     }
 
     ctx.putImageData(imgData, 0, 0);
-    if (hasBgCells) {
+    if (hasHatchCells) {
       bgAlphaCtx.putImageData(bgImgData, 0, 0);
     }
 
@@ -664,7 +693,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
           geom.cellStep,
         )
       : null;
-    const bgContour = hasBgCells
+    const bgContour = hasBgCells && !clean
       ? buildMergedContourPath(
           regions,
           geom.N,
@@ -679,17 +708,45 @@ export const BFViewer: React.FC<BFViewerProps> = ({
 
     regionCacheRef.current = {
       canvas: c,
-      bgAlphaCanvas: hasBgCells ? bgAlphaCanvas : null,
+      bgAlphaCanvas: hasHatchCells ? bgAlphaCanvas : null,
       cols,
       rows,
-      hasBgCells,
+      hasBgCells: hasHatchCells,
       hasNanCells,
       fgContour,
       bgContour,
+      hatchRgb: clean ? [148, 163, 184] : isColorMap ? mapOverlay.bgRgb : [59, 130, 246],
+      hatchAlpha: clean ? 0.42 : 0.46,
     };
     sceneVersionRef.current++;
     scheduleRender();
-  }, [showRegions, geom, regions, maps, colormap, activeParamMap, dismissBf, scheduleRender]);
+  }, [
+    showRegions,
+    geom,
+    regions,
+    maps,
+    colormap,
+    activeParamMap,
+    dismissBf,
+    overlayStyle,
+    scheduleRender,
+  ]);
+
+  // Marching ants: re-blit the cached scene + contour ~25x/s; paused for reduced motion and hidden tabs
+  useEffect(() => {
+    antsAnimatedRef.current = false;
+    if (overlayStyle !== 'clean' || !showRegions || !regions) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    antsAnimatedRef.current = true;
+    const id = window.setInterval(() => {
+      if (document.hidden || peekRef.current) return;
+      if (regionCacheRef.current?.fgContour) scheduleRender();
+    }, 40);
+    return () => {
+      window.clearInterval(id);
+      antsAnimatedRef.current = false;
+    };
+  }, [overlayStyle, showRegions, regions, scheduleRender]);
 
   // Offscreen mask overlay cache — skipped completely when showMask is false!
   useEffect(() => {
@@ -855,6 +912,13 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       if (e.code === 'Space') {
         e.preventDefault();
         setSpaceHeld(true);
+      } else if (e.code === 'Backquote' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        if (!e.repeat && !peekRef.current) {
+          peekRef.current = true;
+          setPeeking(true);
+          scheduleRender();
+        }
       } else if (e.key === 'Escape') {
         if (draftPolygon.length > 0) {
           setDraftPolygon([]);
@@ -869,11 +933,19 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         setDraftPolygon([]);
       }
     };
+    const endPeek = () => {
+      if (!peekRef.current) return;
+      peekRef.current = false;
+      setPeeking(false);
+      scheduleRender();
+    };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpaceHeld(false);
+      if (e.code === 'Backquote') endPeek();
     };
     const onBlur = () => {
       setSpaceHeld(false);
+      endPeek();
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -930,10 +1002,13 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     const { value: activeDrawValue, target: activeDrawTarget, tool: activeDrawTool } =
       activeDrawRef.current;
     const mapOverlay = getColormapOverlayStyle(colormap);
+    const peek = peekRef.current;
+    const showMaskNow = showMask && !peek;
+    const showRegionsNow = showRegions && !peek;
 
     const sceneKey =
       `${targetW}|${targetH}|${dpr}|${scale}|${offsetX}|${offsetY}|${sceneVersionRef.current}|` +
-      `${showMask ? 1 : 0}|${showRegions ? 1 : 0}|${showCentres ? 1 : 0}|${cropToScan ? 1 : 0}|` +
+      `${overlayStyle}|${showMaskNow ? 1 : 0}|${showRegionsNow ? 1 : 0}|${showCentres ? 1 : 0}|${cropToScan ? 1 : 0}|` +
       `${dismissBf ? 1 : 0}|${roiNotFound ? 1 : 0}|${dismissedRoiWarning ? 1 : 0}|` +
       `${maskAlignedToScan ? 1 : 0}|${regionOpacity}|${mapOpacity}|${colormap}|` +
       `${activeParamMap ?? ''}|${width}x${height}|` +
@@ -991,7 +1066,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       }
 
       // Blit cached mask overlay bitmap
-      if (showMask && maskCanvasRef.current && regionOpacity > 0) {
+      if (showMaskNow && maskCanvasRef.current && regionOpacity > 0) {
         sctx.save();
         sctx.globalAlpha = regionOpacity;
         sctx.imageSmoothingEnabled = scale < 2;
@@ -1016,7 +1091,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
 
       // Region grid overlay (cached bitmap + GPU-tiled BG hatch + viewport-culled gridlines/NaN/centres + run-merged contours)
       const regionCache = regionCacheRef.current;
-      if (geom && regions && showRegions && regionCache) {
+      if (geom && regions && showRegionsNow && regionCache) {
         const isColorMap = activeParamMap !== null || dismissBf;
         const op = Math.max(0, Math.min(1, regionOpacity));
         const screenCellPx = geom.cellStep * scale;
@@ -1039,8 +1114,8 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         // 1b) Subtle seamless diagonal hatch on Background cells via GPU-tiled CanvasPattern + source-in mask
         // (O(1) draw calls regardless of grid size — replaces 100k+ Path2D segments on 200x200 maps)
         if (op > 0 && screenCellPx >= 5 && regionCache.hasBgCells && regionCache.bgAlphaCanvas) {
-          const [bgR, bgG, bgB] = isColorMap ? mapOverlay.bgRgb : [59, 130, 246];
-          const hatchAlpha = (0.46 * op).toFixed(3);
+          const [bgR, bgG, bgB] = regionCache.hatchRgb;
+          const hatchAlpha = (regionCache.hatchAlpha * op).toFixed(3);
           const tilePx = Math.max(8, Math.round(9 * dpr));
           const patKey = `${bgR},${bgG},${bgB},${hatchAlpha},${tilePx}`;
 
@@ -1214,7 +1289,8 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         }
 
         // 5) Crisp haloed Background & Foreground outer contours (stay bright even at low fill opacity; hidden at 0%)
-        if (op > 0) {
+        // Clean style draws the Foreground as animated marching ants in the live layer instead.
+        if (op > 0 && overlayStyle === 'classic') {
           const fgStrokeHex = isColorMap ? mapOverlay.fgHex : '#22c55e';
           const bgStrokeHex = isColorMap ? mapOverlay.bgHex : '#3b82f6';
           if (regionCache.bgContour) {
@@ -1286,6 +1362,27 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     ctx.save();
     ctx.translate(offsetX, offsetY);
     ctx.scale(scale, scale);
+
+    // Marching-ants Foreground outline (clean style): dark solid halo + bright dashes on top, so the
+    // edge reads on any colormap while the cells inside keep their true colours.
+    const antsPath = regionCacheRef.current?.fgContour ?? null;
+    if (overlayStyle === 'clean' && showRegionsNow && antsPath && regionOpacity > 0) {
+      const isColorMap = activeParamMap !== null || dismissBf;
+      const dash = 6;
+      const gap = 5;
+      const phase = antsAnimatedRef.current ? ((performance.now() / 1000) * 14) % (dash + gap) : 0;
+      ctx.save();
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+      ctx.lineWidth = 3.6 / scale;
+      ctx.stroke(antsPath);
+      ctx.setLineDash([dash / scale, gap / scale]);
+      ctx.lineDashOffset = -phase / scale;
+      ctx.strokeStyle = isColorMap ? mapOverlay.fgHex : '#4ade80';
+      ctx.lineWidth = 2 / scale;
+      ctx.stroke(antsPath);
+      ctx.restore();
+    }
 
     // Live stroke / lasso draft preview
     if (draftStroke && draftStroke.length > 0) {
@@ -1497,6 +1594,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     colormap,
     regionOpacity,
     mapOpacity,
+    overlayStyle,
   ]);
 
   renderNowRef.current = renderNow;
@@ -1791,6 +1889,18 @@ export const BFViewer: React.FC<BFViewerProps> = ({
           <input type="checkbox" checked={showRegions} onChange={onToggleShowRegions} />
           Regions
         </label>
+        <label
+          className="check-row"
+          title="Previous overlay style: tinted Foreground and hatched Background. Hold ` to hide all overlays."
+        >
+          <input
+            type="checkbox"
+            checked={overlayStyle === 'classic'}
+            disabled={!showRegions}
+            onChange={() => onChangeOverlayStyle(overlayStyle === 'classic' ? 'clean' : 'classic')}
+          />
+          Classic style
+        </label>
       </div>
 
       <div className="viewer-stage">
@@ -1803,6 +1913,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
         >
+          {peeking && <div className="viewer-peek-badge">Overlays hidden</div>}
           <canvas
             ref={canvasRef}
             style={{ cursor: hasSliceContent ? cursorStyle : 'default' }}
@@ -2023,7 +2134,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         <span>
           {draftPolygon.length > 0
             ? `Polygon: ${draftPolygon.length} pts (Click start point / Double-click / Enter to close, Esc to cancel)`
-            : 'Keys: ↑/↓ slice | L/P/S/G/B/E tools | [/] radius | M/R overlays'}
+            : 'Keys: ↑/↓ slice | L/P/S/G/B/E tools | [/] radius | M/R overlays | hold ` peek'}
         </span>
       </div>
     </div>

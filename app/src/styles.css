@@ -2183,3 +2183,38 @@ button.workflow-step-btn:hover:not(:disabled) {
   border: 1px dashed var(--ex-color);
   box-sizing: border-box;
 }
+
+/* Clean overlay style: hold-to-peek badge and legend swatches */
+.viewer-peek-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.legend-dot-ants {
+  background: transparent;
+  border: 2px dashed var(--fg-color);
+  box-sizing: border-box;
+}
+
+.legend-dot-clear {
+  background: linear-gradient(135deg, #440154, #21918c 55%, #fde725);
+  box-sizing: border-box;
+}
+
+.legend-dot-dimmed {
+  background: repeating-linear-gradient(
+    135deg,
+    rgba(148, 163, 184, 0.55) 0 1px,
+    #0b1220 1px 3px
+  );
+  box-sizing: border-box;
+}
