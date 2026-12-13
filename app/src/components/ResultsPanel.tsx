@@ -8,6 +8,7 @@ import type {
 } from '../core/types';
 import { AllSlicesPanel, type SummarySliceRow } from './AllSlicesPanel';
 import { BoxPlot } from './BoxPlot';
+import { ConditionComparePanel } from './ConditionComparePanel';
 import { StackSummaryPanel } from './StackSummaryPanel';
 import { IconDownload, IconSave } from './Icons';
 
@@ -278,6 +279,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
         onContextMenuSlice={onContextMenuSlice}
       />
       <StackSummaryPanel {...stackSummary} />
+      <ConditionComparePanel rows={stackSummary.rows} reviewedOnly={stackSummary.reviewedOnly} />
     </section>
   );
 };

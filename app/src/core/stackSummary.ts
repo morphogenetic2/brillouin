@@ -30,6 +30,8 @@ export interface StackSummaryInput {
   /** Human-readable stage position / grid, e.g. "X -1458.8, Y 4762.8 µm; 21×21 @ 2.0 µm". */
   position: string;
   condition: string;
+  /** Experiment day (YYYY-MM-DD) of the stack's first acquisition; '' when unknown. */
+  day?: string;
   zMin: number | null;
   zMax: number | null;
   slices: readonly StackSummarySliceInput[];
@@ -45,6 +47,10 @@ export interface StackParamSummary {
   /** Lowest / highest per-slice delta, to show the spread across the stack. */
   deltaMin: number;
   deltaMax: number;
+  /** Per-slice values of the contributing slices (for plots; not written to CSV). */
+  sliceFg: number[];
+  sliceBg: number[];
+  sliceDelta: number[];
 }
 
 export interface StackSummaryRow {
@@ -52,6 +58,7 @@ export interface StackSummaryRow {
   label: string;
   position: string;
   condition: string;
+  day: string;
   zMin: number | null;
   zMax: number | null;
   nSlices: number;
@@ -103,6 +110,9 @@ export function summarizeStack(input: StackSummaryInput, reviewedOnly = false): 
       deltaMedian: medianOf(delta),
       deltaMin: delta.length > 0 ? Math.min(...delta) : Number.NaN,
       deltaMax: delta.length > 0 ? Math.max(...delta) : Number.NaN,
+      sliceFg: fg,
+      sliceBg: bg,
+      sliceDelta: delta,
     };
   }
   let nFgCells = 0;
@@ -116,6 +126,7 @@ export function summarizeStack(input: StackSummaryInput, reviewedOnly = false): 
     label: input.label,
     position: input.position,
     condition: input.condition,
+    day: input.day ?? '',
     zMin: input.zMin,
     zMax: input.zMax,
     nSlices: input.slices.length,
@@ -134,6 +145,7 @@ const csvDerived = (v: number) => csvNumber(Number.isFinite(v) ? Number(v.toPrec
 const STACKS_HEADERS = [
   'stack',
   'condition',
+  'day',
   'position',
   'z_min',
   'z_max',
@@ -166,6 +178,7 @@ export function buildStacksCsv(rows: readonly StackSummaryRow[], reviewedOnly: b
       [
         csvQuote(r.label),
         csvQuote(r.condition),
+        r.day,
         csvQuote(r.position),
         csvNumber(r.zMin),
         csvNumber(r.zMax),

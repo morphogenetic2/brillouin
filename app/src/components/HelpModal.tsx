@@ -215,6 +215,13 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                     from independent experiments.
                   </li>
                   <li>
+                    <strong>Compare conditions:</strong> a SuperPlot of the labelled stacks (large
+                    markers = analysis units, small dots = the level below, colour and shape = experiment
+                    day) with Welch and Mann-Whitney tests against a reference condition, Holm-adjusted
+                    for several comparisons. Choose <em>Unit: Day</em> when stacks come from several
+                    days. With 3 vs 3 units, Mann-Whitney cannot go below p = 0.10.
+                  </li>
+                  <li>
                     <strong>Cell-level t-test:</strong> still available under <em>Advanced</em> in the
                     box-plot card for exploration, with the caveat above.
                   </li>

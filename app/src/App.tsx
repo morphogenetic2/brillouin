@@ -87,6 +87,15 @@ import { installHoverWheelControls } from './utils/wheelControls';
 import type { AnalyzeSlicePayload } from './worker/protocol';
 import { AnalysisWorkerClient } from './worker/workerClient';
 
+/**
+ * Calendar day (YYYY-MM-DD) of an acquisition. Folder timestamps are parsed with Date.UTC from the
+ * folder's wall-clock time, so read them back with UTC getters (local getters could shift the day).
+ */
+function experimentDay(timestampMs: number | undefined): string {
+  if (timestampMs === undefined || !Number.isFinite(timestampMs)) return '';
+  return new Date(timestampMs).toISOString().slice(0, 10);
+}
+
 function describeStackForExport(stack: SliceStack | undefined): string {
   if (!stack) return '';
   const name = stack.index > 0 ? stack.label : 'Single scan';
@@ -2458,6 +2467,7 @@ export const App: React.FC = () => {
             label: st.index > 0 ? st.label : `Single scan ${st.sliceIds[0] ?? ''}`,
             position: `${formatStackPosition(st)}; ${formatStackGrid(st)}`,
             condition: stackConditions[st.key] ?? '',
+            day: experimentDay(members[0]?.timestampMs),
             zMin: st.zMin,
             zMax: st.zMax,
             slices: members.map((s) => ({
