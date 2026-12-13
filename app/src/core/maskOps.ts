@@ -116,6 +116,24 @@ export function remapMaskOpsToSpace(
       }
       continue;
     }
+    if (op.type === 'fillUnselected' && op.seed) {
+      const src = op.space ?? defaultSrcSpace;
+      if (src && dstSpace && src.cellStep > 0 && dstSpace.cellStep > 0) {
+        const remappedSeed = remapPointsBetweenSpaces([op.seed], src, dstSpace)[0]!;
+        out.push({
+          ...op,
+          seed: remappedSeed,
+          space: { ...dstSpace },
+        });
+      } else {
+        out.push({
+          ...op,
+          seed: { x: op.seed.x, y: op.seed.y },
+          ...(op.space ? { space: { ...op.space } } : {}),
+        });
+      }
+      continue;
+    }
     out.push({ ...op });
   }
 
@@ -622,6 +640,86 @@ function hasAnySetBit(mask: Uint8Array): boolean {
   return false;
 }
 
+/**
+ * Iterative 4-connected scanline flood fill over the 3-state label field
+ * (0 = unselected, 1 = foreground, 2 = background). Replaces only the contiguous
+ * region matching the clicked seed pixel's label, stopping at borders and [minX..maxX]x[minY..maxY].
+ */
+function applyFloodFill(
+  fgMask: Uint8Array,
+  bgMask: Uint8Array,
+  width: number,
+  height: number,
+  seedX: number,
+  seedY: number,
+  targetLabel: 0 | 1 | 2,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): void {
+  const sx = Math.floor(seedX);
+  const sy = Math.floor(seedY);
+  if (sx < minX || sx > maxX || sy < minY || sy > maxY) return;
+  if (width <= 0 || height <= 0) return;
+
+  const getLabel = (idx: number): 0 | 1 | 2 =>
+    fgMask[idx] === 1 ? 1 : bgMask[idx] === 1 ? 2 : 0;
+
+  const seedLabel = getLabel(sy * width + sx);
+  if (seedLabel === targetLabel) return;
+
+  const newFg: 0 | 1 = targetLabel === 1 ? 1 : 0;
+  const newBg: 0 | 1 = targetLabel === 2 ? 1 : 0;
+
+  const stack: number[] = [sx, sy];
+  while (stack.length > 0) {
+    const y = stack.pop()!;
+    const x = stack.pop()!;
+    const rowOff = y * width;
+    if (getLabel(rowOff + x) !== seedLabel) continue;
+
+    let xL = x;
+    while (xL > minX && getLabel(rowOff + xL - 1) === seedLabel) {
+      xL--;
+    }
+    let xR = x;
+    while (xR < maxX && getLabel(rowOff + xR + 1) === seedLabel) {
+      xR++;
+    }
+
+    let aboveInRun = false;
+    let belowInRun = false;
+    const aboveOff = (y - 1) * width;
+    const belowOff = (y + 1) * width;
+
+    for (let cx = xL; cx <= xR; cx++) {
+      const idx = rowOff + cx;
+      fgMask[idx] = newFg;
+      bgMask[idx] = newBg;
+
+      if (y > minY) {
+        const matchAbove = getLabel(aboveOff + cx) === seedLabel;
+        if (matchAbove && !aboveInRun) {
+          stack.push(cx, y - 1);
+          aboveInRun = true;
+        } else if (!matchAbove) {
+          aboveInRun = false;
+        }
+      }
+      if (y < maxY) {
+        const matchBelow = getLabel(belowOff + cx) === seedLabel;
+        if (matchBelow && !belowInRun) {
+          stack.push(cx, y + 1);
+          belowInRun = true;
+        } else if (!matchBelow) {
+          belowInRun = false;
+        }
+      }
+    }
+  }
+}
+
 export interface ReplayedMasks {
   foregroundMask: Uint8Array;
   backgroundMask: Uint8Array;
@@ -841,6 +939,32 @@ export function replayMaskOps(
         break;
       }
       case 'fillUnselected': {
+        if (op.seed) {
+          const remap = resolveOpGeometry(op.space);
+          const seed = remap
+            ? remapPointsBetweenSpaces([op.seed], remap.src, remap.dst)[0]!
+            : op.seed;
+          const targetLabel: 0 | 1 | 2 =
+            op.value === 0 ? 0 : op.target === 'background' ? 2 : 1;
+          if (targetLabel === 2) hasBackgroundMask = true;
+
+          // In synthetic map-only / compact scan mask spaces, the outer 1px border is a hidden
+          // frame margin around the visible scan area; keep flood fill watertight inside [1..w-2].
+          const hasSyntheticBorder =
+            Boolean(mapCtx) &&
+            mapCtx!.geom.interiorLeft === 1 &&
+            mapCtx!.geom.interiorTop === 1 &&
+            width === Math.round(mapCtx!.geom.interiorSize) + 2 &&
+            height === Math.round(mapCtx!.geom.interiorSize) + 2;
+          const minX = hasSyntheticBorder ? 1 : 0;
+          const minY = hasSyntheticBorder ? 1 : 0;
+          const maxX = hasSyntheticBorder ? width - 2 : width - 1;
+          const maxY = hasSyntheticBorder ? height - 2 : height - 1;
+
+          applyFloodFill(fgMask, bgMask, width, height, seed.x, seed.y, targetLabel, minX, minY, maxX, maxY);
+          break;
+        }
+        // Global fill-all-unselected (used by Batch Otsu, 3D Apply-to-2D, and legacy sessions)
         const isBg = op.target === 'background';
         const dstMask = isBg ? bgMask : fgMask;
         const otherMask = isBg ? fgMask : bgMask;

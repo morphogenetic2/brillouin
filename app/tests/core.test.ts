@@ -1704,4 +1704,126 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
     expect(bgTargetSynced.foregroundMask[3 * mw + 3]).toBe(0); // NaN stays unselected
     expect(bgTargetSynced.backgroundMask[3 * mw + 3]).toBe(0);
   });
+
+  it('flood-fills only the connected region at the clicked seed (closed shapes, BG interior/exterior, recolor, erase, and watertight map-only border)', () => {
+    // 10x10 canvas with a closed FG square ring at [2..7]x[2..7] (hollow interior [3..6]x[3..6])
+    const w = 10;
+    const h = 10;
+    const gray = new Uint8Array(w * h).fill(128);
+    const ringStrokes: MaskOp[] = [
+      { type: 'stroke', points: [{ x: 2.5, y: 2.5 }, { x: 7.5, y: 2.5 }], radius: 0.6, value: 1 },
+      { type: 'stroke', points: [{ x: 7.5, y: 2.5 }, { x: 7.5, y: 7.5 }], radius: 0.6, value: 1 },
+      { type: 'stroke', points: [{ x: 7.5, y: 7.5 }, { x: 2.5, y: 7.5 }], radius: 0.6, value: 1 },
+      { type: 'stroke', points: [{ x: 2.5, y: 7.5 }, { x: 2.5, y: 2.5 }], radius: 0.6, value: 1 },
+    ];
+
+    // 1) Click INSIDE the closed FG ring with FG -> fills ONLY interior, exterior (0,0) stays unselected!
+    const fillInsideFg = replayMaskOps(
+      gray,
+      w,
+      h,
+      [...ringStrokes, { type: 'fillUnselected', seed: { x: 4.5, y: 4.5 } }],
+      null,
+    );
+    expect(fillInsideFg.foregroundMask[4 * w + 4]).toBe(1); // interior filled FG
+    expect(fillInsideFg.foregroundMask[0 * w + 0]).toBe(0); // exterior untouched!
+    expect(fillInsideFg.backgroundMask[0 * w + 0]).toBe(0);
+
+    // 2) Click INSIDE the closed FG ring with BG -> fills ONLY interior as BG, exterior stays unselected!
+    const fillInsideBg = replayMaskOps(
+      gray,
+      w,
+      h,
+      [...ringStrokes, { type: 'fillUnselected', target: 'background', seed: { x: 4.5, y: 4.5 } }],
+      null,
+    );
+    expect(fillInsideBg.backgroundMask[4 * w + 4]).toBe(1); // interior filled BG
+    expect(fillInsideBg.foregroundMask[2 * w + 2]).toBe(1); // ring wall preserved
+    expect(fillInsideBg.backgroundMask[0 * w + 0]).toBe(0); // exterior untouched!
+
+    // 3) Click OUTSIDE the closed FG ring with BG -> fills ONLY exterior as BG, interior stays unselected!
+    const fillOutsideBg = replayMaskOps(
+      gray,
+      w,
+      h,
+      [...ringStrokes, { type: 'fillUnselected', target: 'background', seed: { x: 0.5, y: 0.5 } }],
+      null,
+    );
+    expect(fillOutsideBg.backgroundMask[0 * w + 0]).toBe(1); // exterior filled BG
+    expect(fillOutsideBg.backgroundMask[4 * w + 4]).toBe(0); // enclosed interior untouched!
+    expect(fillOutsideBg.foregroundMask[4 * w + 4]).toBe(0);
+
+    // 4) Click ON the FG ring with BG -> recolors the connected ring to BG without touching interior/exterior
+    const recolorRing = replayMaskOps(
+      gray,
+      w,
+      h,
+      [...ringStrokes, { type: 'fillUnselected', target: 'background', seed: { x: 2.5, y: 2.5 } }],
+      null,
+    );
+    expect(recolorRing.backgroundMask[2 * w + 2]).toBe(1);
+    expect(recolorRing.foregroundMask[2 * w + 2]).toBe(0);
+    expect(recolorRing.backgroundMask[4 * w + 4]).toBe(0);
+    expect(recolorRing.backgroundMask[0 * w + 0]).toBe(0);
+
+    // 5) Alt-click erase (value: 0) on the FG ring clears the connected ring back to unselected
+    const eraseRing = replayMaskOps(
+      gray,
+      w,
+      h,
+      [...ringStrokes, { type: 'fillUnselected', value: 0, seed: { x: 2.5, y: 2.5 } }],
+      null,
+    );
+    expect(eraseRing.foregroundMask[2 * w + 2]).toBe(0);
+    expect(eraseRing.backgroundMask[2 * w + 2]).toBe(0);
+
+    // 6) Synthetic map-only 1px border is watertight: a vertical wall across interior [1..4] blocks flood fill
+    const mapSpace = buildMapOnlySpace(4); // N=4 -> cellPx=32 -> interior=128, canvas=130x130
+    const mapGeom = buildGridGeometry(mapSpace.frame, 4, 4, 4, mapSpace.width, mapSpace.height);
+    const midX = mapGeom.interiorLeft + 2 * mapGeom.cellStep;
+    const wallOps: MaskOp[] = [
+      {
+        type: 'stroke',
+        points: [
+          { x: midX, y: mapGeom.interiorTop + 0.5 },
+          { x: midX, y: mapGeom.interiorTop + mapGeom.interiorSize - 0.5 },
+        ],
+        radius: 2,
+        value: 1,
+      },
+      {
+        type: 'fillUnselected',
+        target: 'background',
+        seed: { x: mapGeom.interiorLeft + 4, y: mapGeom.interiorTop + 4 },
+      },
+    ];
+    const dummyMaps = {
+      shift: new Float64Array(16).fill(6.2),
+      fwhm: new Float64Array(16).fill(0.5),
+      amplitude: new Float64Array(16).fill(100),
+    };
+    const mapFilled = replayMaskOps(
+      new Uint8Array(mapSpace.width * mapSpace.height),
+      mapSpace.width,
+      mapSpace.height,
+      wallOps,
+      null,
+      { geom: mapGeom, maps: dummyMaps, mapOnly: true },
+    );
+    // Left side of wall is filled BG; right side must NOT leak through hidden 1px border!
+    expect(mapFilled.backgroundMask[10 * mapSpace.width + 5]).toBe(1);
+    expect(mapFilled.backgroundMask[10 * mapSpace.width + (mapSpace.width - 6)]).toBe(0);
+
+    // 7) Session round-trip preserves seed, value, target, and space
+    const seededOp: MaskOp = {
+      type: 'fillUnselected',
+      target: 'background',
+      seed: { x: 4.5, y: 4.5 },
+      space: gridSpaceFromGeom(mapGeom, true),
+    };
+    const parsed = parseSession(
+      serializeSession({ s1: { ops: [seededOp], settings: DEFAULT_SLICE_SETTINGS } }),
+    );
+    expect(parsed.slices.s1?.ops).toEqual([seededOp]);
+  });
 });

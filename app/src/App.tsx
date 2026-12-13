@@ -1144,16 +1144,20 @@ export const App: React.FC = () => {
   }, [updateSliceById, runAnalyzeForSlice]);
 
   const handleBucketFill = useCallback(
-    (target: MaskTarget) => {
+    (seed: Point, value: 0 | 1, target: MaskTarget) => {
       const cur = selectedIdRef.current
         ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
         : null;
       if (!cur) return;
+      const space = cur.geom ? gridSpaceFromGeom(cur.geom, selectedMapOnlyRef.current) : undefined;
       commitOps(cur, [
         ...cur.ops,
         {
           type: 'fillUnselected',
+          seed,
+          ...(value === 0 ? { value: 0 } : {}),
           ...(target !== 'foreground' ? { target } : {}),
+          ...(space ? { space } : {}),
         },
       ]);
     },

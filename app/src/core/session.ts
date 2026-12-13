@@ -127,7 +127,23 @@ function validateOp(raw: unknown): MaskOp | null {
     case 'fillUnselected': {
       const target = validateTarget(obj.target);
       if (target === null) return null;
-      return target ? { type: 'fillUnselected', target } : { type: 'fillUnselected' };
+      let seed: Point | undefined;
+      if (obj.seed !== undefined) {
+        if (!obj.seed || typeof obj.seed !== 'object') return null;
+        const sp = obj.seed as Record<string, unknown>;
+        if (!isFiniteNumber(sp.x) || !isFiniteNumber(sp.y)) return null;
+        seed = { x: sp.x, y: sp.y };
+      }
+      if (obj.value !== undefined && obj.value !== 0 && obj.value !== 1) return null;
+      const space = obj.space === undefined ? undefined : validateOpSpace(obj.space);
+      if (space === null) return null;
+      return {
+        type: 'fillUnselected',
+        ...(target ? { target } : {}),
+        ...(seed ? { seed } : {}),
+        ...(obj.value === 0 ? { value: 0 } : {}),
+        ...(space ? { space } : {}),
+      };
     }
     case 'removeSmall': {
       if (!isFiniteNumber(obj.minAreaUm2) || obj.minAreaUm2 < 0) return null;

@@ -17,6 +17,98 @@ function packRgba(r: number, g: number, b: number, a: number): number {
   ) >>> 0;
 }
 
+/**
+ * Builds run-merged unit-cell (0..cols, 0..rows) outer contour Path2D for `targetCode`,
+ * shared across Shift / FWHM / Amplitude cards so contours are scanned once instead of 12x.
+ */
+function buildUnitCellContour(
+  regions: Uint8Array,
+  stride: number,
+  cols: number,
+  rows: number,
+  targetCode: number,
+): Path2D | null {
+  if (typeof Path2D === 'undefined' || cols <= 0 || rows <= 0) return null;
+  const path = new Path2D();
+  let hasSegments = false;
+
+  for (let j = 0; j < rows; j++) {
+    const rowOff = j * stride;
+    const prevRowOff = (j - 1) * stride;
+    const nextRowOff = (j + 1) * stride;
+
+    let runStart = -1;
+    for (let i = 0; i <= cols; i++) {
+      const hasTop =
+        i < cols &&
+        regions[rowOff + i] === targetCode &&
+        (j === 0 || regions[prevRowOff + i] !== targetCode);
+      if (hasTop) {
+        if (runStart < 0) runStart = i;
+      } else if (runStart >= 0) {
+        path.moveTo(runStart, j);
+        path.lineTo(i, j);
+        hasSegments = true;
+        runStart = -1;
+      }
+    }
+
+    runStart = -1;
+    for (let i = 0; i <= cols; i++) {
+      const hasBot =
+        i < cols &&
+        regions[rowOff + i] === targetCode &&
+        (j === rows - 1 || regions[nextRowOff + i] !== targetCode);
+      if (hasBot) {
+        if (runStart < 0) runStart = i;
+      } else if (runStart >= 0) {
+        path.moveTo(runStart, j + 1);
+        path.lineTo(i, j + 1);
+        hasSegments = true;
+        runStart = -1;
+      }
+    }
+  }
+
+  for (let i = 0; i < cols; i++) {
+    let runStart = -1;
+    for (let j = 0; j <= rows; j++) {
+      const rowOff = j * stride;
+      const hasLeft =
+        j < rows &&
+        regions[rowOff + i] === targetCode &&
+        (i === 0 || regions[rowOff + i - 1] !== targetCode);
+      if (hasLeft) {
+        if (runStart < 0) runStart = j;
+      } else if (runStart >= 0) {
+        path.moveTo(i, runStart);
+        path.lineTo(i, j);
+        hasSegments = true;
+        runStart = -1;
+      }
+    }
+
+    runStart = -1;
+    for (let j = 0; j <= rows; j++) {
+      const rowOff = j * stride;
+      const hasRight =
+        j < rows &&
+        regions[rowOff + i] === targetCode &&
+        (i === cols - 1 || regions[rowOff + i + 1] !== targetCode);
+      if (hasRight) {
+        if (runStart < 0) runStart = j;
+      } else if (runStart >= 0) {
+        path.moveTo(i + 1, runStart);
+        path.lineTo(i + 1, j);
+        hasSegments = true;
+        runStart = -1;
+      }
+    }
+  }
+
+  return hasSegments ? path : null;
+}
+
 interface SingleMapProps {
   paramKey: ParameterKey;
   title: string;
@@ -24,7 +116,8 @@ interface SingleMapProps {
   data: Float64Array | null;
   fixedRange: { min: number; max: number } | null;
   geom: GridGeometry | null;
-  regions: Uint8Array | null;
+  fgContour: Path2D | null;
+  bgContour: Path2D | null;
   colormap: ColormapName;
   mapSizePx: number;
   isMaximized: boolean;
@@ -40,7 +133,8 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
   data,
   fixedRange,
   geom,
-  regions,
+  fgContour,
+  bgContour,
   colormap,
   mapSizePx,
   isMaximized,
@@ -50,6 +144,7 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenRef = useRef<HTMLCanvasElement | null>(null);
+  const offscreenReadyRef = useRef(false);
 
   const { minVal, maxVal, hasRange } = useMemo(() => {
     if (fixedRange) {
@@ -83,24 +178,12 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
   const cols = geom ? (mapOnly ? geom.nx : geom.N) : 0;
   const rows = geom ? (mapOnly ? geom.ny : geom.N) : 0;
 
+  // 1) Rebuild the cols x rows colormap bitmap ONLY when data / range / colormap change (never on mask edits)
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !data || !geom || cols <= 0 || rows <= 0) return;
-
-    const maxDim = Math.max(cols, rows);
-    const minCell = maxDim <= 250 ? 2 : 1;
-    const cellPx = Math.max(
-      minCell,
-      Math.min(24, Math.floor(Math.max(240, mapSizePx) / Math.max(1, maxDim))),
-    );
-    const widthPx = cols * cellPx;
-    const heightPx = rows * cellPx;
-    if (canvas.width !== widthPx || canvas.height !== heightPx) {
-      canvas.width = widthPx;
-      canvas.height = heightPx;
+    if (!data || !geom || cols <= 0 || rows <= 0) {
+      offscreenReadyRef.current = false;
+      return;
     }
-
-    // Write all cols x rows cell colors + excluded tint into a single ImageData (fast even for 200x200+)
     let off = offscreenRef.current;
     if (!off || off.width !== cols || off.height !== rows) {
       off = document.createElement('canvas');
@@ -119,10 +202,12 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
       const mapRow = j * geom.N;
       const dstRow = j * cols;
       for (let i = 0; i < cols; i++) {
-        const idx = mapRow + i;
-        const v = data[idx]!;
-        const reg = regions ? regions[idx] : RegionCode.Unselected;
-        if (reg === RegionCode.NoData || !Number.isFinite(v)) {
+        if (i >= geom.nx || j >= geom.ny) {
+          u32[dstRow + i] = noDataPacked;
+          continue;
+        }
+        const v = data[mapRow + i]!;
+        if (!Number.isFinite(v)) {
           u32[dstRow + i] = noDataPacked;
         } else {
           let t = hasRange && invSpan > 0 ? (v - minVal) * invSpan : 0.5;
@@ -133,6 +218,29 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
       }
     }
     offCtx.putImageData(imgData, 0, 0);
+    offscreenReadyRef.current = true;
+  }, [data, geom, colormap, hasRange, minVal, maxVal, cols, rows]);
+
+  // 2) Composite cached colormap bitmap + NaN hatches + shared run-merged FG/BG contours
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const off = offscreenRef.current;
+    if (!canvas || !off || !offscreenReadyRef.current || !data || !geom || cols <= 0 || rows <= 0) {
+      return;
+    }
+
+    const maxDim = Math.max(cols, rows);
+    const minCell = maxDim <= 250 ? 2 : 1;
+    const cellPx = Math.max(
+      minCell,
+      Math.min(24, Math.floor(Math.max(240, mapSizePx) / Math.max(1, maxDim))),
+    );
+    const widthPx = cols * cellPx;
+    const heightPx = rows * cellPx;
+    if (canvas.width !== widthPx || canvas.height !== heightPx) {
+      canvas.width = widthPx;
+      canvas.height = heightPx;
+    }
 
     const ctx = canvas.getContext('2d')!;
     ctx.imageSmoothingEnabled = false;
@@ -146,9 +254,7 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
         const mapRow = j * geom.N;
         const y = j * cellPx;
         for (let i = 0; i < cols; i++) {
-          const idx = mapRow + i;
-          const reg = regions ? regions[idx] : RegionCode.Unselected;
-          if (reg === RegionCode.NoData || !Number.isFinite(data[idx]!)) {
+          if (i >= geom.nx || j >= geom.ny || !Number.isFinite(data[mapRow + i]!)) {
             const x = i * cellPx;
             ctx.moveTo(x, y + cellPx);
             ctx.lineTo(x + cellPx, y);
@@ -163,46 +269,31 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
       }
     }
 
-    // Colormap-aware borders: green/blue on grayscale; haloed sky-blue BG & magenta FG on Viridis/Cividis/Turbo
-    if (regions) {
+    // Shared run-merged haloed FG/BG contours (4 stroke calls total, zero per-cell loops)
+    if (fgContour || bgContour) {
       const overlay = getColormapOverlayStyle(colormap);
-      const drawBorder = (targetCode: number, stroke: string, widthPxBorder: number) => {
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = widthPxBorder;
-        ctx.beginPath();
-        for (let j = 0; j < rows; j++) {
-          const mapRow = j * geom.N;
-          const y = j * cellPx;
-          for (let i = 0; i < cols; i++) {
-            if (regions[mapRow + i] !== targetCode) continue;
-            const x = i * cellPx;
-            if (i === 0 || regions[mapRow + (i - 1)] !== targetCode) {
-              ctx.moveTo(x, y);
-              ctx.lineTo(x, y + cellPx);
-            }
-            if (i === cols - 1 || regions[mapRow + (i + 1)] !== targetCode) {
-              ctx.moveTo(x + cellPx, y);
-              ctx.lineTo(x + cellPx, y + cellPx);
-            }
-            if (j === 0 || regions[(j - 1) * geom.N + i] !== targetCode) {
-              ctx.moveTo(x, y);
-              ctx.lineTo(x + cellPx, y);
-            }
-            if (j === rows - 1 || regions[(j + 1) * geom.N + i] !== targetCode) {
-              ctx.moveTo(x, y + cellPx);
-              ctx.lineTo(x + cellPx, y + cellPx);
-            }
-          }
-        }
-        ctx.stroke();
-      };
       const baseW = Math.max(1.5, cellPx * 0.14);
-      drawBorder(RegionCode.Background, 'rgba(0, 0, 0, 0.85)', baseW * 1.7);
-      drawBorder(RegionCode.Background, overlay.bgHex, baseW * 0.95);
-      drawBorder(RegionCode.Foreground, 'rgba(0, 0, 0, 0.9)', baseW * 1.9);
-      drawBorder(RegionCode.Foreground, overlay.fgHex, baseW);
+      ctx.save();
+      ctx.scale(cellPx, cellPx);
+      if (bgContour) {
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+        ctx.lineWidth = (baseW * 1.7) / cellPx;
+        ctx.stroke(bgContour);
+        ctx.strokeStyle = overlay.bgHex;
+        ctx.lineWidth = (baseW * 0.95) / cellPx;
+        ctx.stroke(bgContour);
+      }
+      if (fgContour) {
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+        ctx.lineWidth = (baseW * 1.9) / cellPx;
+        ctx.stroke(fgContour);
+        ctx.strokeStyle = overlay.fgHex;
+        ctx.lineWidth = baseW / cellPx;
+        ctx.stroke(fgContour);
+      }
+      ctx.restore();
     }
-  }, [data, geom, regions, colormap, hasRange, minVal, maxVal, mapSizePx, cols, rows]);
+  }, [data, geom, fgContour, bgContour, colormap, hasRange, minVal, maxVal, mapSizePx, cols, rows]);
 
   const widthStyle = { maxWidth: mapSizePx };
   const canvasStyle: React.CSSProperties =
@@ -380,6 +471,18 @@ export const ParameterMaps: React.FC<ParameterMapsProps> = ({
     resizeCleanupRef.current = cleanup;
   };
 
+  // Compute run-merged FG/BG contours ONCE and share across Shift, FWHM, and Amplitude cards
+  const sharedContours = useMemo(() => {
+    if (!regions || !geom) return { fgContour: null, bgContour: null };
+    const cols = mapOnly ? geom.nx : geom.N;
+    const rows = mapOnly ? geom.ny : geom.N;
+    if (cols <= 0 || rows <= 0) return { fgContour: null, bgContour: null };
+    return {
+      fgContour: buildUnitCellContour(regions, geom.N, cols, rows, RegionCode.Foreground),
+      bgContour: buildUnitCellContour(regions, geom.N, cols, rows, RegionCode.Background),
+    };
+  }, [regions, geom, mapOnly]);
+
   return (
     <div className="panel param-maps-panel">
       <div className="panel-title">
@@ -436,7 +539,8 @@ export const ParameterMaps: React.FC<ParameterMapsProps> = ({
           data={maps?.shift ?? null}
           fixedRange={lockStackScale ? stackRanges.shift : null}
           geom={geom}
-          regions={regions}
+          fgContour={sharedContours.fgContour}
+          bgContour={sharedContours.bgContour}
           colormap={colormap}
           mapSizePx={mapSizePx}
           isMaximized={maximizedParam === 'shift'}
@@ -451,7 +555,8 @@ export const ParameterMaps: React.FC<ParameterMapsProps> = ({
           data={maps?.fwhm ?? null}
           fixedRange={lockStackScale ? stackRanges.fwhm : null}
           geom={geom}
-          regions={regions}
+          fgContour={sharedContours.fgContour}
+          bgContour={sharedContours.bgContour}
           colormap={colormap}
           mapSizePx={mapSizePx}
           isMaximized={maximizedParam === 'fwhm'}
@@ -466,7 +571,8 @@ export const ParameterMaps: React.FC<ParameterMapsProps> = ({
           data={maps?.amplitude ?? null}
           fixedRange={lockStackScale ? stackRanges.amplitude : null}
           geom={geom}
-          regions={regions}
+          fgContour={sharedContours.fgContour}
+          bgContour={sharedContours.bgContour}
           colormap={colormap}
           mapSizePx={mapSizePx}
           isMaximized={maximizedParam === 'amplitude'}

@@ -179,14 +179,15 @@ test('full workflow on synthetic 2-slice z-stack: segmentation, bucket fill, map
     await expect(page.locator('.readout-val').first()).toHaveText('16');
     await expect(page.locator('.readout-val').nth(1)).toHaveText('0');
 
-    // Select Bucket tool -> does NOT fill immediately; choose Background -> click viewer -> fills remaining 48 cells
+    // Select Bucket tool -> does NOT fill immediately; choose Background -> click unselected outer ring -> fills remaining 48 cells
     await page.getByRole('button', { name: 'Bucket' }).click();
     await expect(page.locator('.readout-val')).toHaveText(['16', '0']);
     await page.getByRole('button', { name: 'Background' }).click();
     const viewerCanvas = page.locator('.viewer-canvas-wrap canvas');
     const vBox = await viewerCanvas.boundingBox();
     expect(vBox).not.toBeNull();
-    await page.mouse.click(vBox!.x + vBox!.width / 2, vBox!.y + vBox!.height / 2);
+    const outerOffset = Math.min(vBox!.width, vBox!.height) * 0.35;
+    await page.mouse.click(vBox!.x + vBox!.width / 2 - outerOffset, vBox!.y + vBox!.height / 2 - outerOffset);
     await expect(page.locator('.readout-val')).toHaveText(['16', '48']);
 
     await page.getByRole('button', { name: 'Undo' }).click();

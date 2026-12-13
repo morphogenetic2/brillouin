@@ -294,7 +294,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
           <button
             type="button"
             className={tool === 'bucket' ? 'active' : ''}
-            title="Bucket fill tool (G) — select Foreground or Background, then click the viewer to fill all remaining unselected areas"
+            title="Bucket flood-fill tool (G) — click inside a closed shape or contiguous region to fill with Foreground or Background (Alt-click to erase)"
             disabled={dis}
             onClick={() => onChangeTool('bucket')}
           >

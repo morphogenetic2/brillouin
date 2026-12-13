@@ -77,7 +77,7 @@ export type MaskOp =
     }
   | { type: 'invert'; target?: MaskTarget }
   | { type: 'fillHoles'; target?: MaskTarget }
-  | { type: 'fillUnselected'; target?: MaskTarget }
+  | { type: 'fillUnselected'; target?: MaskTarget; seed?: Point; value?: 0 | 1; space?: OpGridSpace }
   | { type: 'removeSmall'; minAreaUm2: number; target?: MaskTarget };
 
 export interface FrameRect {
