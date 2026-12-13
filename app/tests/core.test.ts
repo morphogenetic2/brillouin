@@ -825,11 +825,36 @@ describe('bugfix regressions', () => {
     expect(afterThresh.foregroundMask[5 * w + 5]).toBe(1);
     expect(afterThresh.backgroundMask[5 * w + 5]).toBe(0);
 
-    // Inverting FG preserves existing BG pixels untouched
-    const afterInvert = replayMaskOps(gray, w, h, [bgStroke, { type: 'invert' }], null);
-    expect(afterInvert.backgroundMask[5 * w + 5]).toBe(1);
-    expect(afterInvert.foregroundMask[5 * w + 5]).toBe(0);
-    expect(afterInvert.foregroundMask[0]).toBe(1);
+    // Inverting swaps FG <-> BG labels while leaving unselected pixels untouched
+    const afterInvertBgOnly = replayMaskOps(gray, w, h, [bgStroke, { type: 'invert' }], null);
+    expect(afterInvertBgOnly.foregroundMask[5 * w + 5]).toBe(1);
+    expect(afterInvertBgOnly.backgroundMask[5 * w + 5]).toBe(0);
+    expect(afterInvertBgOnly.foregroundMask[0]).toBe(0);
+    expect(afterInvertBgOnly.backgroundMask[0]).toBe(0);
+    expect(afterInvertBgOnly.hasBackgroundMask).toBe(false);
+
+    const fgStroke: MaskOp = {
+      type: 'stroke',
+      points: [{ x: 1, y: 1 }],
+      radius: 1,
+      value: 1,
+      target: 'foreground',
+    };
+    const afterInvertFgOnly = replayMaskOps(gray, w, h, [fgStroke, { type: 'invert' }], null);
+    expect(afterInvertFgOnly.backgroundMask[1 * w + 1]).toBe(1);
+    expect(afterInvertFgOnly.foregroundMask[1 * w + 1]).toBe(0);
+    expect(afterInvertFgOnly.foregroundMask[9 * w + 9]).toBe(0);
+    expect(afterInvertFgOnly.backgroundMask[9 * w + 9]).toBe(0);
+    expect(afterInvertFgOnly.hasBackgroundMask).toBe(true);
+
+    const afterInvertBoth = replayMaskOps(gray, w, h, [fgStroke, bgStroke, { type: 'invert' }], null);
+    expect(afterInvertBoth.backgroundMask[1 * w + 1]).toBe(1);
+    expect(afterInvertBoth.foregroundMask[1 * w + 1]).toBe(0);
+    expect(afterInvertBoth.foregroundMask[5 * w + 5]).toBe(1);
+    expect(afterInvertBoth.backgroundMask[5 * w + 5]).toBe(0);
+    expect(afterInvertBoth.foregroundMask[9 * w + 9]).toBe(0);
+    expect(afterInvertBoth.backgroundMask[9 * w + 9]).toBe(0);
+    expect(afterInvertBoth.hasBackgroundMask).toBe(true);
 
     // Erasing (value: 0) clears both FG and BG back to unselected
     const afterErase = replayMaskOps(
@@ -1579,5 +1604,104 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
     );
     expect(parsed.slices.s1?.ops).toEqual(ops);
     expect(parsed.slices.s1?.reviewed).toBe(true);
+  });
+
+  it('syncs assigned background (or foreground) to the threshold complement on BF and map thresholds', () => {
+    // 4x4 BF image: left 2 cols dark (40), right 2 cols bright (200)
+    const w = 4;
+    const h = 4;
+    const gray = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        gray[y * w + x] = x < 2 ? 40 : 200;
+      }
+    }
+
+    // Without prior BG, thresholding FG leaves non-matching pixels unselected
+    const fgOnly = replayMaskOps(gray, w, h, [{ type: 'threshold', threshold: 100, object: 'dark' }], null);
+    expect(fgOnly.hasBackgroundMask).toBe(false);
+    expect(fgOnly.foregroundMask[0]).toBe(1);
+    expect(fgOnly.backgroundMask[3]).toBe(0);
+
+    // Once user has assigned any BG pixel, BF threshold dynamically fills the complement as BG
+    const bgSeed: MaskOp = { type: 'stroke', points: [{ x: 0.5, y: 0.5 }], radius: 0.6, value: 1, target: 'background' };
+    const bfSynced = replayMaskOps(
+      gray,
+      w,
+      h,
+      [bgSeed, { type: 'threshold', threshold: 100, object: 'dark' }],
+      null,
+    );
+    expect(bfSynced.hasBackgroundMask).toBe(true);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = y * w + x;
+        expect(bfSynced.foregroundMask[idx]).toBe(x < 2 ? 1 : 0);
+        expect(bfSynced.backgroundMask[idx]).toBe(x < 2 ? 0 : 1);
+      }
+    }
+
+    // Parameter-map threshold: 2x2 grid mapped onto 6x6 mask (interior [1..5) = 4x4, cellStep = 2), one NaN cell
+    const mw = 6;
+    const mh = 6;
+    const mGray = new Uint8Array(mw * mh).fill(128);
+    const geom = buildGridGeometry({ left: 0, top: 0, right: 5, bottom: 5 }, 2, 2, 2, mw, mh);
+    const shift = new Float64Array([6.4, 6.1, 6.1, Number.NaN]);
+    const maps = {
+      shift,
+      fwhm: new Float64Array(4).fill(0.5),
+      amplitude: new Float64Array(4).fill(100),
+    };
+
+    // Without prior BG, mapThreshold leaves non-matching cells unselected
+    const mapFgOnly = replayMaskOps(
+      mGray,
+      mw,
+      mh,
+      [{ type: 'mapThreshold', param: 'shift', threshold: 6.25, object: 'bright' }],
+      null,
+      { geom, maps },
+    );
+    expect(mapFgOnly.hasBackgroundMask).toBe(false);
+    expect(mapFgOnly.foregroundMask[1 * mw + 1]).toBe(1); // cell (0,0) = 6.4
+    expect(mapFgOnly.backgroundMask[1 * mw + 3]).toBe(0); // cell (1,0) = 6.1 unselected
+
+    // With prior BG assigned, mapThreshold partitions all finite cells into FG and BG (NaN stays unselected)
+    const mapSynced = replayMaskOps(
+      mGray,
+      mw,
+      mh,
+      [bgSeed, { type: 'mapThreshold', param: 'shift', threshold: 6.25, object: 'bright' }],
+      null,
+      { geom, maps },
+    );
+    expect(mapSynced.hasBackgroundMask).toBe(true);
+    // Cell (0,0) = 6.4 -> FG
+    expect(mapSynced.foregroundMask[1 * mw + 1]).toBe(1);
+    expect(mapSynced.backgroundMask[1 * mw + 1]).toBe(0);
+    // Cell (1,0) = 6.1 and (0,1) = 6.1 -> BG
+    expect(mapSynced.foregroundMask[1 * mw + 3]).toBe(0);
+    expect(mapSynced.backgroundMask[1 * mw + 3]).toBe(1);
+    expect(mapSynced.foregroundMask[3 * mw + 1]).toBe(0);
+    expect(mapSynced.backgroundMask[3 * mw + 1]).toBe(1);
+    // Cell (1,1) = NaN -> neither FG nor BG
+    expect(mapSynced.foregroundMask[3 * mw + 3]).toBe(0);
+    expect(mapSynced.backgroundMask[3 * mw + 3]).toBe(0);
+
+    // Symmetrically: if FG exists and user thresholds Background, FG follows the complement
+    const fgSeed: MaskOp = { type: 'stroke', points: [{ x: 1.5, y: 1.5 }], radius: 0.6, value: 1, target: 'foreground' };
+    const bgTargetSynced = replayMaskOps(
+      mGray,
+      mw,
+      mh,
+      [fgSeed, { type: 'mapThreshold', param: 'shift', threshold: 6.25, object: 'dark', target: 'background' }],
+      null,
+      { geom, maps },
+    );
+    expect(bgTargetSynced.backgroundMask[1 * mw + 3]).toBe(1); // 6.1 <= 6.25 -> BG
+    expect(bgTargetSynced.foregroundMask[1 * mw + 1]).toBe(1); // 6.4 > 6.25 -> FG
+    expect(bgTargetSynced.backgroundMask[1 * mw + 1]).toBe(0);
+    expect(bgTargetSynced.foregroundMask[3 * mw + 3]).toBe(0); // NaN stays unselected
+    expect(bgTargetSynced.backgroundMask[3 * mw + 3]).toBe(0);
   });
 });

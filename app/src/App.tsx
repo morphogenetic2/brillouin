@@ -3017,10 +3017,7 @@ export const App: React.FC = () => {
           onRedo={handleRedo}
           onInvert={() => {
             if (selectedSlice) {
-              commitOps(selectedSlice, [
-                ...selectedSlice.ops,
-                { type: 'invert', ...(maskTarget !== 'foreground' ? { target: maskTarget } : {}) },
-              ]);
+              commitOps(selectedSlice, [...selectedSlice.ops, { type: 'invert' }]);
             }
           }}
           onFillHoles={() => {

@@ -370,7 +370,14 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
         </div>
 
         <div className="btn-row">
-          <button type="button" className="small" style={{ flex: 1 }} disabled={dis} onClick={onInvert}>
+          <button
+            type="button"
+            className="small"
+            style={{ flex: 1 }}
+            disabled={dis}
+            title="Swap Foreground and Background labels (leaves unselected pixels untouched)"
+            onClick={onInvert}
+          >
             <IconInvert size={13} /> Invert
           </button>
           <button type="button" className="small" style={{ flex: 1 }} disabled={dis} onClick={onFillHoles}>

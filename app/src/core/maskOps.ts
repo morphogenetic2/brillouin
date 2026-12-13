@@ -615,6 +615,13 @@ function applyRemoveSmall(mask: Uint8Array, width: number, height: number, minPi
   }
 }
 
+function hasAnySetBit(mask: Uint8Array): boolean {
+  for (let i = 0; i < mask.length; i++) {
+    if (mask[i] === 1) return true;
+  }
+  return false;
+}
+
 export interface ReplayedMasks {
   foregroundMask: Uint8Array;
   backgroundMask: Uint8Array;
@@ -665,9 +672,13 @@ export function replayMaskOps(
         const isBg = op.target === 'background';
         const dstMask = isBg ? bgMask : fgMask;
         const otherMask = isBg ? fgMask : bgMask;
-        if (isBg) hasBackgroundMask = true;
+        // Once the opposite class has already been assigned, keep it dynamically synced
+        // to the complement of the threshold so old pixels don't stay stuck.
+        const fillOther = hasAnySetBit(otherMask);
+        if (isBg || fillOther) hasBackgroundMask = true;
         if (targetMapOnly) {
           dstMask.fill(0);
+          if (fillOther) otherMask.fill(0);
           const bf = mapCtx?.bfFallback;
           if (bf && mapCtx && mapCtx.geom.cellStep > 0 && bf.geom.cellStep > 0) {
             const scale = bf.geom.cellStep / mapCtx.geom.cellStep;
@@ -691,6 +702,7 @@ export function replayMaskOps(
                   otherMask[dstIdx] = 0;
                 } else {
                   dstMask[dstIdx] = 0;
+                  if (fillOther) otherMask[dstIdx] = 1;
                 }
               }
             }
@@ -704,6 +716,7 @@ export function replayMaskOps(
               otherMask[i] = 0;
             } else {
               dstMask[i] = 0;
+              if (fillOther) otherMask[i] = 1;
             }
           }
         } else {
@@ -713,6 +726,7 @@ export function replayMaskOps(
               otherMask[i] = 0;
             } else {
               dstMask[i] = 0;
+              if (fillOther) otherMask[i] = 1;
             }
           }
         }
@@ -722,8 +736,10 @@ export function replayMaskOps(
         const isBg = op.target === 'background';
         const dstMask = isBg ? bgMask : fgMask;
         const otherMask = isBg ? fgMask : bgMask;
-        if (isBg) hasBackgroundMask = true;
+        const fillOther = hasAnySetBit(otherMask);
+        if (isBg || fillOther) hasBackgroundMask = true;
         dstMask.fill(0);
+        if (fillOther) otherMask.fill(0);
         if (mapCtx) {
           const { geom, maps } = mapCtx;
           const data = maps[op.param];
@@ -739,7 +755,7 @@ export function replayMaskOps(
               const v = data[mapRow + i]!;
               if (!Number.isFinite(v)) continue;
               const match = op.object === 'dark' ? v <= op.threshold : v >= op.threshold;
-              if (!match) continue;
+              if (!match && !fillOther) continue;
               const x0 = interiorLeft + i * cellStep;
               const x1 = x0 + cellStep;
               const ix0 = Math.max(0, Math.ceil(x0 - 0.5));
@@ -747,8 +763,12 @@ export function replayMaskOps(
               for (let y = iy0; y <= iy1; y++) {
                 const rowOff = y * width;
                 for (let x = ix0; x <= ix1; x++) {
-                  dstMask[rowOff + x] = 1;
-                  otherMask[rowOff + x] = 0;
+                  if (match) {
+                    dstMask[rowOff + x] = 1;
+                    otherMask[rowOff + x] = 0;
+                  } else {
+                    otherMask[rowOff + x] = 1;
+                  }
                 }
               }
             }
@@ -800,17 +820,14 @@ export function replayMaskOps(
         break;
       }
       case 'invert': {
-        const isBg = op.target === 'background';
-        const dstMask = isBg ? bgMask : fgMask;
-        const otherMask = isBg ? fgMask : bgMask;
-        if (isBg) hasBackgroundMask = true;
+        // Swap Foreground <-> Background labels on assigned pixels, leaving unselected untouched
         for (let i = 0; i < total; i++) {
-          if (otherMask[i] === 1) {
-            dstMask[i] = 0;
-          } else {
-            dstMask[i] = dstMask[i] === 1 ? 0 : 1;
-          }
+          const prevFg = fgMask[i]!;
+          const prevBg = bgMask[i]!;
+          fgMask[i] = prevBg;
+          bgMask[i] = prevFg;
         }
+        hasBackgroundMask = true;
         break;
       }
       case 'fillHoles': {
