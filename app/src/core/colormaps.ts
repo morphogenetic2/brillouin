@@ -92,15 +92,45 @@ const LUTS: Record<ColormapName, Uint8Array> = {
   gray: buildPerceptualGrayLut(),
 };
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x11223344]).buffer)[0] === 0x44;
+const PACKED_RGBA_LUTS: Partial<Record<ColormapName, Uint32Array>> = {};
+
 /**
- * Returns high-contrast overlay colors tailored to the active colormap:
- * - Grayscale map: vivid green FG + sky-blue BG
- * - Color maps (Viridis, Cividis, Turbo): vivid magenta FG + white BG grid
+ * Returns a cached 256-entry packed RGBA Uint32 LUT (alpha = 255) for zero-allocation
+ * pixel writes into ImageData Uint32Array views.
+ */
+export function getColormapPackedLut(name: ColormapName): Uint32Array {
+  const key: ColormapName = name in LUTS ? name : 'viridis';
+  const existing = PACKED_RGBA_LUTS[key];
+  if (existing) return existing;
+  const rgb = LUTS[key];
+  const packed = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const r = rgb[i * 3]!;
+    const g = rgb[i * 3 + 1]!;
+    const b = rgb[i * 3 + 2]!;
+    packed[i] = (
+      IS_LITTLE_ENDIAN
+        ? (0xff << 24) | (b << 16) | (g << 8) | r
+        : (r << 24) | (g << 16) | (b << 8) | 0xff
+    ) >>> 0;
+  }
+  PACKED_RGBA_LUTS[key] = packed;
+  return packed;
+}
+
+/**
+ * Returns out-of-gamut, high-contrast overlay colors tailored to the active colormap:
+ * - Grayscale: emerald green FG + royal blue BG
+ * - Viridis / Cividis (cool blue-green-yellow): hot magenta FG + warm amber-orange BG
+ * - Turbo (full rainbow): hot magenta FG + crisp white BG
  */
 export function getColormapOverlayStyle(colormap: ColormapName): {
   useGreenBlue: boolean;
   fgHex: string;
   fgRgb: readonly [number, number, number];
+  bgHex: string;
+  bgRgb: readonly [number, number, number];
   bgBorderRgba: string;
 } {
   if (colormap === 'gray') {
@@ -108,14 +138,29 @@ export function getColormapOverlayStyle(colormap: ColormapName): {
       useGreenBlue: true,
       fgHex: '#22c55e',
       fgRgb: [34, 197, 94],
-      bgBorderRgba: 'rgba(56, 189, 248, 0.72)',
+      bgHex: '#3b82f6',
+      bgRgb: [59, 130, 246],
+      bgBorderRgba: 'rgba(59, 130, 246, 0.85)',
     };
   }
+  if (colormap === 'turbo') {
+    return {
+      useGreenBlue: false,
+      fgHex: '#ff2bd6',
+      fgRgb: [255, 43, 214],
+      bgHex: '#f8fafc',
+      bgRgb: [248, 250, 252],
+      bgBorderRgba: 'rgba(248, 250, 252, 0.94)',
+    };
+  }
+  // Viridis & Cividis: neither magenta nor warm amber-orange appears in the LUT
   return {
     useGreenBlue: false,
     fgHex: '#ff2bd6',
     fgRgb: [255, 43, 214],
-    bgBorderRgba: 'rgba(255, 255, 255, 0.5)',
+    bgHex: '#ff9f1c',
+    bgRgb: [255, 159, 28],
+    bgBorderRgba: 'rgba(255, 159, 28, 0.94)',
   };
 }
 

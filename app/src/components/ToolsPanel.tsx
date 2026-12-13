@@ -12,13 +12,14 @@ import { HelpTip } from './HelpTip';
 import { HistogramControl } from './HistogramControl';
 import {
   IconBrush,
+  IconBucket,
   IconCopy,
   IconEraser,
   IconFillHoles,
   IconFilterSmall,
   IconInvert,
   IconLasso,
-  IconPan,
+  IconMarquee,
   IconPolygon,
   IconRedo,
   IconTrash,
@@ -121,6 +122,11 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
       ? (cellStepPx / pxPerMm) * 1000
       : null;
 
+  const maxBrushRadius = Math.max(100, Math.round((cellStepPx ?? 20) * 4));
+  const brushStep = maxBrushRadius > 200 ? Math.max(1, Math.round(maxBrushRadius / 100)) : 1;
+  const brushUm =
+    pxPerMm !== null && pxPerMm > 0 ? (brushRadius / pxPerMm) * 1000 : null;
+
   const sourceLabel =
     thresholdSource === 'brightfield'
       ? 'Brightfield'
@@ -158,7 +164,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
             disabled={dis}
             onClick={() => onChangeObjectPolarity('dark')}
           >
-            {thresholdSource === 'brightfield' ? 'Dark object' : 'Low values (≤)'}
+            {thresholdSource === 'brightfield' ? 'Dark' : 'Low values (≤)'}
           </button>
           <button
             type="button"
@@ -166,7 +172,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
             disabled={dis}
             onClick={() => onChangeObjectPolarity('bright')}
           >
-            {thresholdSource === 'brightfield' ? 'Bright object' : 'High values (≥)'}
+            {thresholdSource === 'brightfield' ? 'Bright' : 'High values (≥)'}
           </button>
         </div>
 
@@ -238,7 +244,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
         <div className="segmented">
           <button
             type="button"
-            className={maskTarget === 'foreground' ? 'active' : ''}
+            className={maskTarget === 'foreground' ? 'active-fg' : ''}
             disabled={dis}
             onClick={() => onChangeMaskTarget('foreground')}
           >
@@ -246,53 +252,95 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
           </button>
           <button
             type="button"
-            className={maskTarget === 'excluded' ? 'active-ex' : ''}
+            className={maskTarget === 'background' ? 'active-bg' : ''}
             disabled={dis}
-            onClick={() => onChangeMaskTarget('excluded')}
+            onClick={() => onChangeMaskTarget('background')}
           >
-            Excluded
+            Background
           </button>
         </div>
 
         <div className="tool-grid">
-          {(
-            [
-              ['pan', 'Pan', 'Pan viewer (H or hold Space)', <IconPan key="i" size={13} />],
-              ['brush', 'Brush', 'Brush tool (B) — [ / ] adjusts radius', <IconBrush key="i" size={13} />],
-              ['eraser', 'Eraser', 'Eraser tool (E)', <IconEraser key="i" size={13} />],
-              ['polygon', 'Polygon', 'Polygon tool (P) — click start point, Enter, or double-click to close', <IconPolygon key="i" size={13} />],
-              ['lasso', 'Lasso', 'Freehand lasso tool (L)', <IconLasso key="i" size={13} />],
-            ] as const
-          ).map(([id, label, tip, icon]) => (
-            <button
-              key={id}
-              type="button"
-              className={tool === id ? 'active' : ''}
-              title={tip}
-              disabled={dis}
-              onClick={() => onChangeTool(id)}
-            >
-              {icon}
-              {label}
-            </button>
-          ))}
+          <button
+            type="button"
+            className={tool === 'lasso' ? 'active' : ''}
+            title="Freehand lasso tool (L)"
+            disabled={dis}
+            onClick={() => onChangeTool('lasso')}
+          >
+            <IconLasso size={13} />
+            Lasso
+          </button>
+          <button
+            type="button"
+            className={tool === 'polygon' ? 'active' : ''}
+            title="Polygon tool (P) — click start point, Enter, or double-click to close"
+            disabled={dis}
+            onClick={() => onChangeTool('polygon')}
+          >
+            <IconPolygon size={13} />
+            Polygon
+          </button>
+          <button
+            type="button"
+            className={tool === 'marquee' ? 'active' : ''}
+            title="Rectangular marquee selection tool (S)"
+            disabled={dis}
+            onClick={() => onChangeTool('marquee')}
+          >
+            <IconMarquee size={13} />
+            Marquee
+          </button>
+          <button
+            type="button"
+            className={tool === 'bucket' ? 'active' : ''}
+            title="Bucket fill tool (G) — select Foreground or Background, then click the viewer to fill all remaining unselected areas"
+            disabled={dis}
+            onClick={() => onChangeTool('bucket')}
+          >
+            <IconBucket size={13} />
+            Bucket
+          </button>
+          <button
+            type="button"
+            className={tool === 'brush' ? 'active' : ''}
+            title="Brush tool (B) — [ / ] adjusts radius"
+            disabled={dis}
+            onClick={() => onChangeTool('brush')}
+          >
+            <IconBrush size={13} />
+            Brush
+          </button>
+          <button
+            type="button"
+            className={`tool-eraser${tool === 'eraser' ? ' active' : ''}`}
+            title="Eraser tool (E)"
+            disabled={dis}
+            onClick={() => onChangeTool('eraser')}
+          >
+            <IconEraser size={13} />
+            Eraser
+          </button>
         </div>
 
         <label className="check-row">
           <input type="checkbox" checked={eraseMode} disabled={dis} onChange={onToggleEraseMode} />
-          Erase with brush, polygon, lasso (or Alt)
+          Erase with brush, marquee, polygon, lasso (or Alt)
         </label>
 
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
             <span className="muted">Brush radius</span>
-            <span className="mono">{brushRadius} px</span>
+            <span className="mono">
+              {brushRadius} px{brushUm !== null ? ` · ${brushUm.toFixed(1)} µm` : ''}
+            </span>
           </div>
           <input
             type="range"
             min={1}
-            max={100}
-            value={brushRadius}
+            max={maxBrushRadius}
+            step={brushStep}
+            value={Math.min(brushRadius, maxBrushRadius)}
             disabled={dis}
             onChange={(e) => onChangeBrushRadius(Number(e.target.value))}
           />
@@ -362,15 +410,15 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
 
         <div className="panel-title" style={{ marginBottom: 2 }}>
           <span className="title-with-help">
-            Grid Preview &amp; Erosion
+            Grid Preview &amp; Bands
             <HelpTip title="Mask-to-Grid Projection Modes">
-              <strong>Direct:</strong> Marks a scan cell Foreground when the fraction of masked
-              brightfield pixels inside that cell is &ge; the cutoff slider.
+              <strong>Direct:</strong> Assigns a scan cell to Foreground or Background when the
+              fraction of masked pixels inside that cell is &ge; the Feather slider.
               <br />
-              <strong>Bilinear:</strong> Downsamples the binary mask (0 / 255) to the map grid via
-              bilinear averaging—only pure <span className="mono">255</span> cells stay Foreground,{' '}
-              <span className="mono">0</span> stays Background, and aliased edge cells (
-              <span className="mono">1–254</span>) become Excluded.
+              <strong>Bilinear:</strong> Downsamples the binary FG/BG masks (0 / 255) to the map
+              grid via bilinear averaging—only pure <span className="mono">255</span> cells are
+              selected, while aliased edge cells (<span className="mono">1–254</span>) remain
+              unselected.
             </HelpTip>
           </span>
         </div>
@@ -380,7 +428,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
             type="button"
             className={settings.maskDownsampleMode === 'coverage' ? 'active' : ''}
             disabled={dis}
-            title="Classify each cell by fractional mask coverage vs cutoff slider"
+            title="Classify each cell by fractional mask coverage vs Feather slider"
             onClick={() => onChangeSettings({ maskDownsampleMode: 'coverage' })}
           >
             Direct
@@ -389,7 +437,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
             type="button"
             className={settings.maskDownsampleMode === 'fiji-bilinear' ? 'active' : ''}
             disabled={dis}
-            title="Bilinear downsample to map size (8-bit): 255 = FG, 1–254 = Excluded, 0 = BG"
+            title="Bilinear downsample to map size (8-bit): pure 255 = selected FG/BG, 0–254 = unselected"
             onClick={() => onChangeSettings({ maskDownsampleMode: 'fiji-bilinear' })}
           >
             Bilinear
@@ -408,13 +456,13 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
               lineHeight: 1.35,
             }}
           >
-            Bilinear downsample (8-bit): <span className="mono">255</span> → FG ·{' '}
-            <span className="mono">1–254</span> → Excluded · <span className="mono">0</span> → BG
+            Bilinear downsample (8-bit): pure <span className="mono">255</span> → FG / BG ·{' '}
+            <span className="mono">0–254</span> → Unselected
           </div>
         ) : (
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-              <span className="muted">Coverage cutoff</span>
+              <span className="muted">Feather</span>
               <span className="mono">{Math.round(settings.cutoff * 100)}%</span>
             </div>
             <input
@@ -431,10 +479,10 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
         <div className="frame-row">
           <span className="muted title-with-help">
             FG band (cells)
-            <HelpTip title="FG & BG Erosion Bands">
-              Excludes cells within <em>k</em> grid steps of the Foreground/Background border to
-              avoid PSF mixing at cell boundaries. Bands are <strong>non-cascading</strong>: FG and
-              BG bands are computed simultaneously from the initial boundary.
+            <HelpTip title="FG & BG Expansion Bands">
+              Reversibly expands the Foreground or Background selection outward by <em>k</em> grid
+              steps (into unselected cells and across touching FG/BG borders). Resetting back to{' '}
+              <span className="mono">0</span> restores the exact starting selection.
             </HelpTip>
           </span>
           <div className="btn-row">
@@ -511,10 +559,6 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
             BG
           </span>
           <span>
-            <span className="legend-dot" style={{ background: 'var(--ex-color)' }} />
-            Excluded
-          </span>
-          <span>
             <span className="legend-dot" style={{ background: 'var(--nd-color)' }} />
             NoData
           </span>
@@ -531,12 +575,6 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
             <div className="readout-label">N BG</div>
             <div className="readout-val" style={{ color: 'var(--bg-color)' }}>
               {stats ? stats.background.shift.n : '—'}
-            </div>
-          </div>
-          <div className="readout-card">
-            <div className="readout-label">Excl</div>
-            <div className="readout-val" style={{ color: 'var(--ex-color)' }}>
-              {stats ? stats.counts.excluded : '—'}
             </div>
           </div>
         </div>

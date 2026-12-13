@@ -38,8 +38,17 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
   onChangeBoxPlotParam,
   onRetry,
 }) => {
-  const fmt = (v: number | undefined, digits: number) =>
-    v !== undefined && Number.isFinite(v) ? v.toFixed(digits) : '—';
+  const fmtMeanSd = (
+    mean: number | undefined,
+    sd: number | undefined,
+    n: number | undefined,
+    digits: number,
+  ) => {
+    if (!n) return '0 ± 0';
+    const meanStr = mean !== undefined && Number.isFinite(mean) ? mean.toFixed(digits) : '—';
+    const sdStr = sd !== undefined && Number.isFinite(sd) ? sd.toFixed(digits) : '—';
+    return `${meanStr} ± ${sdStr}`;
+  };
 
   return (
     <div className="results-top-grid">
@@ -71,22 +80,16 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
               <tr>
                 <th>Region</th>
                 <th>Parameter</th>
+                <th>Mean ± SD</th>
                 <th>N</th>
                 <th title="Non-finite (NaN/∞) values inside this region">NaN</th>
-                <th>Mean</th>
-                <th>SD</th>
               </tr>
             </thead>
             <tbody>
-              {(['foreground', 'background', 'excluded'] as const).map((reg) =>
+              {(['foreground', 'background'] as const).map((reg) =>
                 PARAM_ROWS.map((p) => {
-                  const row = stats ? stats[reg][p.key] : null;
-                  const regColor =
-                    reg === 'foreground'
-                      ? 'var(--fg-color)'
-                      : reg === 'background'
-                        ? 'var(--bg-color)'
-                        : 'var(--ex-color)';
+                  const row = stats?.[reg]?.[p.key] ?? null;
+                  const regColor = reg === 'foreground' ? 'var(--fg-color)' : 'var(--bg-color)';
                   return (
                     <tr key={`${reg}-${p.key}`}>
                       <td
@@ -99,10 +102,11 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
                         {reg}
                       </td>
                       <td>{p.label}</td>
-                      <td className="mono">{row ? row.n : '—'}</td>
-                      <td className="mono">{row ? row.nExcluded : '—'}</td>
-                      <td className="mono">{fmt(row?.mean, p.digits)}</td>
-                      <td className="mono">{fmt(row?.sd, p.digits)}</td>
+                      <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                        {fmtMeanSd(row?.mean, row?.sd, row?.n, p.digits)}
+                      </td>
+                      <td className="mono">{row ? row.n : '0'}</td>
+                      <td className="mono">{row ? row.nExcluded : '0'}</td>
                     </tr>
                   );
                 }),

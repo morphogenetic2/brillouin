@@ -20,7 +20,7 @@ import {
 import type { RegionName } from '../core/types';
 import { exportSpectrumGraphic } from '../utils/canvasExports';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
-import { IconDownload, IconReset } from './Icons';
+import { IconCloseWin, IconDownload, IconMaximizeWin, IconReset, IconRestoreWin } from './Icons';
 
 export interface SpectrumPointContext {
   sliceId: string;
@@ -957,62 +957,68 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
               {point.sliceId} | Cell ({point.cellI}, {point.cellJ}) | ID #{point.pointId}
             </span>
           </div>
-          <div className="btn-row">
-            <button
-              type="button"
-              className="small"
-              disabled={!canStep.left}
-              title="Previous column (←)"
-              onClick={() => handleStepCell(-1, 0)}
-            >
-              ←
-            </button>
-            <button
-              type="button"
-              className="small"
-              disabled={!canStep.up}
-              title="Previous row (↑)"
-              onClick={() => handleStepCell(0, -1)}
-            >
-              ↑
-            </button>
-            <button
-              type="button"
-              className="small"
-              disabled={!canStep.down}
-              title="Next row (↓)"
-              onClick={() => handleStepCell(0, 1)}
-            >
-              ↓
-            </button>
-            <button
-              type="button"
-              className="small"
-              disabled={!canStep.right}
-              title="Next column (→)"
-              onClick={() => handleStepCell(1, 0)}
-            >
-              →
-            </button>
-            <button
-              type="button"
-              className={`small${isFullscreen ? ' active' : ''}`}
-              title={isFullscreen ? 'Restore default modal size' : 'Expand to full window'}
-              onClick={() => {
-                setIsFullscreen((v) => !v);
-                setModalSize(null);
-              }}
-            >
-              {isFullscreen ? 'Restore' : 'Full screen'}
-            </button>
-            <button
-              type="button"
-              className="danger small"
-              aria-label="Close Spectrum Explorer"
-              onClick={onClose}
-            >
-              × Close
-            </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div className="btn-row">
+              <button
+                type="button"
+                className="small"
+                disabled={!canStep.left}
+                title="Previous column (←)"
+                onClick={() => handleStepCell(-1, 0)}
+              >
+                ←
+              </button>
+              <button
+                type="button"
+                className="small"
+                disabled={!canStep.up}
+                title="Previous row (↑)"
+                onClick={() => handleStepCell(0, -1)}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                className="small"
+                disabled={!canStep.down}
+                title="Next row (↓)"
+                onClick={() => handleStepCell(0, 1)}
+              >
+                ↓
+              </button>
+              <button
+                type="button"
+                className="small"
+                disabled={!canStep.right}
+                title="Next column (→)"
+                onClick={() => handleStepCell(1, 0)}
+              >
+                →
+              </button>
+            </div>
+            <div className="modal-win-controls">
+              <button
+                type="button"
+                className={`modal-win-btn${isFullscreen ? ' active' : ''}`}
+                aria-label={isFullscreen ? 'Restore window size' : 'Maximize window'}
+                title={isFullscreen ? 'Restore' : 'Maximize'}
+                onClick={() => {
+                  setIsFullscreen((v) => !v);
+                  setModalSize(null);
+                }}
+              >
+                {isFullscreen ? <IconRestoreWin /> : <IconMaximizeWin />}
+              </button>
+              <button
+                type="button"
+                className="modal-win-btn modal-win-close"
+                aria-label="Close Spectrum Explorer"
+                title="Close (Esc)"
+                onClick={onClose}
+              >
+                <IconCloseWin />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1094,6 +1100,19 @@ export const SpectrumModal: React.FC<SpectrumModalProps> = ({
                             resetSpectrumZoom();
                             setZoomToBrillouinY((v) => !v);
                           },
+                        },
+                        {
+                          label: showRaw ? 'Hide raw spectrum' : 'Show raw spectrum',
+                          dividerBefore: true,
+                          onClick: () => setShowRaw((v) => !v),
+                        },
+                        {
+                          label: showFit ? 'Hide Lorentzian fits' : 'Show Lorentzian fits',
+                          onClick: () => setShowFit((v) => !v),
+                        },
+                        {
+                          label: showFwhm ? 'Hide FWHM lines' : 'Show FWHM lines',
+                          onClick: () => setShowFwhm((v) => !v),
                         },
                         {
                           label: 'Export spectrum…',

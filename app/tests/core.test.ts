@@ -10,6 +10,7 @@ import {
   COLORMAP_OPTIONS,
   colormapCssGradient,
   getColormapOverlayStyle,
+  getColormapPackedLut,
   sampleColormap,
 } from '../src/core/colormaps';
 import {
@@ -27,6 +28,7 @@ import {
   computeAutoFitCentreFrame,
   detectYellowFrame,
   isDarkBrightfieldImage,
+  isFrameOutsideImage,
   validateFrameCentre,
 } from '../src/core/geometry';
 import {
@@ -60,6 +62,7 @@ import {
   computeBoxPlotStats,
   computeRegionParamStats,
   computeSliceFlags,
+  computeSliceStatsAndBoxPlots,
   computeTwoSampleTTest,
   formatPValue,
   studentTTwoTailedPValue,
@@ -219,7 +222,7 @@ describe('maskOps', () => {
     expect(r1.foregroundMask[8 * w + 8]).toBe(0);
   });
 
-  it('coalesces consecutive threshold ops and supports manual exclude strokes', () => {
+  it('coalesces consecutive threshold ops and supports explicit foreground/background strokes', () => {
     const ops1 = upsertThresholdOp([], 100, 'dark');
     const ops2 = upsertThresholdOp(ops1, 120, 'dark');
     expect(ops2).toHaveLength(1);
@@ -230,27 +233,27 @@ describe('maskOps', () => {
       gray,
       10,
       10,
-      [{ type: 'stroke', points: [{ x: 5, y: 5 }], radius: 2, value: 1, target: 'excluded' }],
+      [{ type: 'stroke', points: [{ x: 5, y: 5 }], radius: 2, value: 1, target: 'background' }],
       null,
     );
-    expect(res.hasManualExclude).toBe(true);
-    expect(res.excludeMask[5 * 10 + 5]).toBe(1);
+    expect(res.hasBackgroundMask).toBe(true);
+    expect(res.backgroundMask[5 * 10 + 5]).toBe(1);
     expect(res.foregroundMask[5 * 10 + 5]).toBe(0);
 
-    // Overwriting an excluded area with a foreground brush clears the exclude mask there
+    // Overwriting a background area with a foreground brush clears the background mask there
     const resOverwrite = replayMaskOps(
       gray,
       10,
       10,
       [
-        { type: 'stroke', points: [{ x: 5, y: 5 }], radius: 2, value: 1, target: 'excluded' },
+        { type: 'stroke', points: [{ x: 5, y: 5 }], radius: 2, value: 1, target: 'background' },
         { type: 'stroke', points: [{ x: 5, y: 5 }], radius: 2, value: 1, target: 'foreground' },
       ],
       null,
     );
     expect(resOverwrite.foregroundMask[5 * 10 + 5]).toBe(1);
-    expect(resOverwrite.excludeMask[5 * 10 + 5]).toBe(0);
-    expect(resOverwrite.hasManualExclude).toBe(false);
+    expect(resOverwrite.backgroundMask[5 * 10 + 5]).toBe(0);
+    expect(resOverwrite.hasBackgroundMask).toBe(false);
   });
 
   it('computes parameter-map Otsu threshold and replays mapThreshold ops accurately', () => {
@@ -294,9 +297,9 @@ describe('maskOps', () => {
     const regHigh = classifyCells(covHigh, geom, DEFAULT_SLICE_SETTINGS);
     expect(regHigh[1 * 4 + 1]).toBe(RegionCode.Foreground);
     expect(regHigh[2 * 4 + 2]).toBe(RegionCode.Foreground);
-    expect(regHigh[0 * 4 + 1]).toBe(RegionCode.Background);
+    expect(regHigh[0 * 4 + 1]).toBe(RegionCode.Unselected);
     // NaN cell is never selected as foreground
-    expect(regHigh[0 * 4 + 0]).toBe(RegionCode.Background);
+    expect(regHigh[0 * 4 + 0]).toBe(RegionCode.Unselected);
 
     // Session round-trip preserves mapThreshold ops
     const sessionJson = serializeSession({
@@ -308,44 +311,101 @@ describe('maskOps', () => {
 });
 
 describe('coverage and classification', () => {
-  it('computes exact fractional coverage, non-cascading erosion bands, and outer ring', () => {
+  it('leaves cells unselected by default, expands FG/BG bands independently, and clears outer border', () => {
     // 10x10 image, frame [0..9] => interior [1..9) = 8x8, N=4 => cellStep = 2
     const frame = { left: 0, top: 0, right: 9, bottom: 9 };
     const geom = buildGridGeometry(frame, 4, 4, 4, 10, 10);
-    const mask = new Uint8Array(100);
-    // Fill central 2x2 cells (i=1..2, j=1..2 => pixels x=3..6, y=3..6)
-    for (let y = 3; y <= 6; y++) {
-      for (let x = 3; x <= 6; x++) {
-        mask[y * 10 + x] = 1;
+    const fgMask = new Uint8Array(100);
+    // Fill cell (1,1) => pixels x=3..4, y=3..4
+    for (let y = 3; y <= 4; y++) {
+      for (let x = 3; x <= 4; x++) {
+        fgMask[y * 10 + x] = 1;
       }
     }
-    const cov = computeCellCoverage(mask, 10, 10, geom);
-    expect(cov[1 * 4 + 1]).toBeCloseTo(1, 5);
-    expect(cov[0 * 4 + 0]).toBeCloseTo(0, 5);
+    const bgMask = new Uint8Array(100);
+    // Fill cell (3,3) => pixels x=7..8, y=7..8
+    for (let y = 7; y <= 8; y++) {
+      for (let x = 7; x <= 8; x++) {
+        bgMask[y * 10 + x] = 1;
+      }
+    }
+    const fgCov = computeCellCoverage(fgMask, 10, 10, geom);
+    const bgCov = computeCellCoverage(bgMask, 10, 10, geom);
+    expect(fgCov[1 * 4 + 1]).toBeCloseTo(1, 5);
+    expect(fgCov[0 * 4 + 0]).toBeCloseTo(0, 5);
+    expect(bgCov[3 * 4 + 3]).toBeCloseTo(1, 5);
 
-    // With cutoff 0.5 and no bands: 4 FG cells, 12 BG cells
-    const reg0 = classifyCells(cov, geom, DEFAULT_SLICE_SETTINGS);
+    // Empty masks => every data cell is Unselected
+    const regEmpty = classifyCells(new Float32Array(16), geom, DEFAULT_SLICE_SETTINGS);
+    expect(regEmpty.every((v) => v === RegionCode.Unselected)).toBe(true);
+
+    // With feather 0.5 and no bands: (1,1)=FG, (3,3)=BG, others=Unselected
+    const reg0 = classifyCells(fgCov, geom, DEFAULT_SLICE_SETTINGS, bgCov);
     expect(reg0[1 * 4 + 1]).toBe(RegionCode.Foreground);
-    expect(reg0[0 * 4 + 0]).toBe(RegionCode.Background);
+    expect(reg0[3 * 4 + 3]).toBe(RegionCode.Background);
+    expect(reg0[0 * 4 + 0]).toBe(RegionCode.Unselected);
 
-    // With bandFgCells = 1: all 4 central FG cells touch BG -> Excluded
-    const regBand = classifyCells(cov, geom, { ...DEFAULT_SLICE_SETTINGS, bandFgCells: 1 });
-    expect(regBand[1 * 4 + 1]).toBe(RegionCode.Excluded);
-    // Non-cascading: BG cells stay BG because bandBgCells = 0
-    expect(regBand[0 * 4 + 0]).toBe(RegionCode.Background);
+    // With bandFgCells = 1: FG expands into adjacent unselected (0,0) and (2,2); BG at (3,3) (dist 2) stays BG
+    const regBandFg = classifyCells(fgCov, geom, { ...DEFAULT_SLICE_SETTINGS, bandFgCells: 1 }, bgCov);
+    expect(regBandFg[0 * 4 + 0]).toBe(RegionCode.Foreground);
+    expect(regBandFg[2 * 4 + 2]).toBe(RegionCode.Foreground);
+    expect(regBandFg[3 * 4 + 3]).toBe(RegionCode.Background);
 
-    // With excludeOuterRing = true: border cells become Excluded, central FG stays FG
-    const regRing = classifyCells(cov, geom, { ...DEFAULT_SLICE_SETTINGS, excludeOuterRing: true });
-    expect(regRing[0 * 4 + 0]).toBe(RegionCode.Excluded);
+    // Touching FG blob inside a full BG selection: FG band grows into BG, BG band grows into FG, 0 reverts
+    const fullBgCov = new Float32Array(16).fill(1);
+    fullBgCov[1 * 4 + 1] = 0; // single FG cell at (1,1) surrounded by BG everywhere
+    const regBlob0 = classifyCells(fgCov, geom, DEFAULT_SLICE_SETTINGS, fullBgCov);
+    expect(regBlob0[1 * 4 + 1]).toBe(RegionCode.Foreground);
+    expect(regBlob0[1 * 4 + 2]).toBe(RegionCode.Background);
+    const regBlobFgGrow = classifyCells(
+      fgCov,
+      geom,
+      { ...DEFAULT_SLICE_SETTINGS, bandFgCells: 1 },
+      fullBgCov,
+    );
+    expect(regBlobFgGrow[1 * 4 + 2]).toBe(RegionCode.Foreground);
+    expect(regBlobFgGrow[0 * 4 + 0]).toBe(RegionCode.Foreground);
+    expect(regBlobFgGrow[3 * 4 + 3]).toBe(RegionCode.Background);
+    const regBlobBgGrow = classifyCells(
+      fgCov,
+      geom,
+      { ...DEFAULT_SLICE_SETTINGS, bandBgCells: 1 },
+      fullBgCov,
+    );
+    expect(regBlobBgGrow[1 * 4 + 1]).toBe(RegionCode.Background);
+    const regBlobReverted = classifyCells(fgCov, geom, DEFAULT_SLICE_SETTINGS, fullBgCov);
+    expect(Array.from(regBlobReverted)).toEqual(Array.from(regBlob0));
+
+    // With both bandFgCells = 1 and bandBgCells = 1:
+    // (0,0) -> FG, (3,2) -> BG, shared gap cell (2,2) stays Unselected
+    const regBothBands = classifyCells(
+      fgCov,
+      geom,
+      { ...DEFAULT_SLICE_SETTINGS, bandFgCells: 1, bandBgCells: 1 },
+      bgCov,
+    );
+    expect(regBothBands[0 * 4 + 0]).toBe(RegionCode.Foreground);
+    expect(regBothBands[2 * 4 + 3]).toBe(RegionCode.Background);
+    expect(regBothBands[2 * 4 + 2]).toBe(RegionCode.Unselected);
+
+    // With excludeOuterRing = true: border cells (0,0) and (3,3) become Unselected, interior (1,1) stays FG
+    const regRing = classifyCells(
+      fgCov,
+      geom,
+      { ...DEFAULT_SLICE_SETTINGS, bandFgCells: 1, excludeOuterRing: true },
+      bgCov,
+    );
+    expect(regRing[0 * 4 + 0]).toBe(RegionCode.Unselected);
+    expect(regRing[3 * 4 + 3]).toBe(RegionCode.Unselected);
     expect(regRing[1 * 4 + 1]).toBe(RegionCode.Foreground);
   });
 
-  it('downsamples binary mask with Fiji bilinear averaging and marks 1..254 edges as Excluded', () => {
+  it('downsamples binary FG/BG masks with bilinear averaging and leaves 0..254 edges unselected', () => {
     // 102x102 image, frame [0..101] => interior [1..101) = 100x100, N=10 => cellStep = 10
     const frame = { left: 0, top: 0, right: 101, bottom: 101 };
     const geom = buildGridGeometry(frame, 10, 10, 8, 102, 102);
 
-    // All-zero mask => all 0 => Background (and rows 8..9 NoData)
+    // All-zero mask => all 0 => Unselected (and rows 8..9 NoData)
     const emptyMask = new Uint8Array(102 * 102);
     const downEmpty = computeBilinearDownsampledMask(emptyMask, 102, 102, geom);
     expect(downEmpty.every((v) => v === 0)).toBe(true);
@@ -353,10 +413,10 @@ describe('coverage and classification', () => {
       ...DEFAULT_SLICE_SETTINGS,
       maskDownsampleMode: 'fiji-bilinear',
     });
-    expect(regEmpty[0]).toBe(RegionCode.Background);
+    expect(regEmpty[0]).toBe(RegionCode.Unselected);
     expect(regEmpty[8 * 10 + 0]).toBe(RegionCode.NoData);
 
-    // All-one mask inside interior => all 255 => Foreground
+    // All-one FG mask inside interior => all 255 => Foreground
     const fullMask = new Uint8Array(102 * 102).fill(1);
     const downFull = computeBilinearDownsampledMask(fullMask, 102, 102, geom);
     expect(downFull.every((v) => v === 255)).toBe(true);
@@ -375,46 +435,35 @@ describe('coverage and classification', () => {
       }
     }
     const downBlock = computeBilinearDownsampledMask(blockMask, 102, 102, geom);
-    // Deep interior cells (4,4), (5,4), (4,5), (5,5) are completely inside bilinear tent -> 255
     expect(downBlock[4 * 10 + 4]).toBe(255);
     expect(downBlock[5 * 10 + 5]).toBe(255);
-    // Edge cells flanking the boundary (3,4) and (2,4) have aliased values strictly in 1..254
     expect(downBlock[4 * 10 + 3]).toBeGreaterThan(0);
     expect(downBlock[4 * 10 + 3]).toBeLessThan(255);
-    expect(downBlock[4 * 10 + 2]).toBeGreaterThan(0);
-    expect(downBlock[4 * 10 + 2]).toBeLessThan(255);
-    // Far exterior cells (0,0) and (0,4) are completely outside bilinear tent -> 0
     expect(downBlock[0 * 10 + 0]).toBe(0);
-    expect(downBlock[4 * 10 + 0]).toBe(0);
 
-    const regBlock = classifyCellsBilinear(downBlock, geom, {
-      ...DEFAULT_SLICE_SETTINGS,
-      maskDownsampleMode: 'fiji-bilinear',
-    });
-    expect(regBlock[4 * 10 + 4]).toBe(RegionCode.Foreground);
-    expect(regBlock[5 * 10 + 5]).toBe(RegionCode.Foreground);
-    expect(regBlock[4 * 10 + 3]).toBe(RegionCode.Excluded);
-    expect(regBlock[4 * 10 + 2]).toBe(RegionCode.Excluded);
-    expect(regBlock[4 * 10 + 0]).toBe(RegionCode.Background);
-    expect(regBlock[0 * 10 + 0]).toBe(RegionCode.Background);
-    // Interrupted scan rows >= ny remain NoData
-    expect(regBlock[8 * 10 + 4]).toBe(RegionCode.NoData);
-
-    // Manual exclude mask overrides foreground cells
-    const exMask = new Uint8Array(102 * 102);
-    for (let y = 41; y <= 50; y++) {
-      for (let x = 41; x <= 50; x++) {
-        exMask[y * 102 + x] = 1;
+    // Separate 4x4 BG block at top-left (cells 0..3, j=0..3)
+    const bgBlock = new Uint8Array(102 * 102);
+    for (let y = 1; y <= 30; y++) {
+      for (let x = 1; x <= 30; x++) {
+        bgBlock[y * 102 + x] = 1;
       }
     }
-    const downEx = computeBilinearDownsampledMask(exMask, 102, 102, geom);
-    const regWithEx = classifyCellsBilinear(
+    const downBg = computeBilinearDownsampledMask(bgBlock, 102, 102, geom);
+    const regBlock = classifyCellsBilinear(
       downBlock,
       geom,
       { ...DEFAULT_SLICE_SETTINGS, maskDownsampleMode: 'fiji-bilinear' },
-      downEx,
+      downBg,
     );
-    expect(regWithEx[4 * 10 + 4]).toBe(RegionCode.Excluded);
+    expect(regBlock[4 * 10 + 4]).toBe(RegionCode.Foreground);
+    expect(regBlock[5 * 10 + 5]).toBe(RegionCode.Foreground);
+    // Aliased edge cells stay Unselected
+    expect(regBlock[4 * 10 + 3]).toBe(RegionCode.Unselected);
+    expect(regBlock[4 * 10 + 2]).toBe(RegionCode.Unselected);
+    // Pure BG interior cell (1,1) becomes Background
+    expect(regBlock[1 * 10 + 1]).toBe(RegionCode.Background);
+    // Interrupted scan rows >= ny remain NoData
+    expect(regBlock[8 * 10 + 4]).toBe(RegionCode.NoData);
   });
 });
 
@@ -447,7 +496,7 @@ describe('statistics and flags', () => {
     expect(bp.q3).toBe(7);
     expect(bp.outliers).toEqual([50]);
 
-    // All-background slice does NOT raise empty-region or low-n for foreground N=0
+    // Unsegmented slice does NOT raise empty-region or low-n when nothing is selected yet
     const flagsAllBg = computeSliceFlags({
       hasFrame: true,
       centreOk: true,
@@ -462,16 +511,11 @@ describe('statistics and flags', () => {
           amplitude: { n: 0, nExcluded: 0, mean: Number.NaN, sd: Number.NaN },
         },
         background: {
-          shift: { n: 50, nExcluded: 0, mean: 6.2, sd: 0.01 },
-          fwhm: { n: 50, nExcluded: 0, mean: 0.8, sd: 0.02 },
-          amplitude: { n: 50, nExcluded: 0, mean: 1000, sd: 10 },
-        },
-        excluded: {
           shift: { n: 0, nExcluded: 0, mean: Number.NaN, sd: Number.NaN },
           fwhm: { n: 0, nExcluded: 0, mean: Number.NaN, sd: Number.NaN },
           amplitude: { n: 0, nExcluded: 0, mean: Number.NaN, sd: Number.NaN },
         },
-        counts: { foreground: 0, background: 50, excluded: 0, nodata: 0 },
+        counts: { foreground: 0, background: 0, unselected: 50, nodata: 0 },
       },
       hasError: false,
     });
@@ -545,12 +589,7 @@ describe('exports, batch plan, and session', () => {
             fwhm: { n: 2, nExcluded: 1, mean: 0.8, sd: 0.02 },
             amplitude: { n: 2, nExcluded: 1, mean: 1000, sd: 5 },
           },
-          excluded: {
-            shift: { n: 0, nExcluded: 0, mean: Number.NaN, sd: Number.NaN },
-            fwhm: { n: 0, nExcluded: 0, mean: Number.NaN, sd: Number.NaN },
-            amplitude: { n: 0, nExcluded: 0, mean: Number.NaN, sd: Number.NaN },
-          },
-          counts: { foreground: 0, background: 2, excluded: 0, nodata: 0 },
+          counts: { foreground: 0, background: 2, unselected: 0, nodata: 0 },
         },
         settings: DEFAULT_SLICE_SETTINGS,
         threshold: null,
@@ -659,7 +698,7 @@ describe('exports, batch plan, and session', () => {
       regions: new Uint8Array([
         RegionCode.Foreground,
         RegionCode.Background,
-        RegionCode.Excluded,
+        RegionCode.Unselected,
         RegionCode.NoData,
       ]),
       maps: {
@@ -721,8 +760,10 @@ describe('exports, batch plan, and session', () => {
 
     expect(getColormapOverlayStyle('gray').useGreenBlue).toBe(true);
     expect(getColormapOverlayStyle('viridis').useGreenBlue).toBe(false);
-    expect(getColormapOverlayStyle('cividis').useGreenBlue).toBe(false);
+    expect(getColormapOverlayStyle('viridis').bgHex).toBe('#ff9f1c');
+    expect(getColormapOverlayStyle('cividis').bgHex).toBe('#ff9f1c');
     expect(getColormapOverlayStyle('turbo').useGreenBlue).toBe(false);
+    expect(getColormapOverlayStyle('turbo').bgHex).toBe('#f8fafc');
   });
 });
 
@@ -761,32 +802,46 @@ describe('bugfix regressions', () => {
     expect(updateLastThresholdPolarity(ops, 'shift', 'dark')).toBeNull();
   });
 
-  it('keeps foregroundMask disjoint from excludeMask across threshold, invert, and fillHoles', () => {
+  it('keeps foregroundMask and backgroundMask mutually exclusive across threshold, invert, and strokes', () => {
     const w = 10;
     const h = 10;
     const gray = new Uint8Array(w * h).fill(50);
-    const exStroke: MaskOp = {
+    const bgStroke: MaskOp = {
       type: 'stroke',
       points: [{ x: 5, y: 5 }],
       radius: 2,
       value: 1,
-      target: 'excluded',
+      target: 'background',
     };
 
+    // Thresholding FG overwrites overlapping BG pixels and keeps masks disjoint
     const afterThresh = replayMaskOps(
       gray,
       w,
       h,
-      [exStroke, { type: 'threshold', threshold: 100, object: 'dark' }],
+      [bgStroke, { type: 'threshold', threshold: 100, object: 'dark' }],
       null,
     );
-    expect(afterThresh.excludeMask[5 * w + 5]).toBe(1);
-    expect(afterThresh.foregroundMask[5 * w + 5]).toBe(0);
+    expect(afterThresh.foregroundMask[5 * w + 5]).toBe(1);
+    expect(afterThresh.backgroundMask[5 * w + 5]).toBe(0);
 
-    const afterInvert = replayMaskOps(gray, w, h, [exStroke, { type: 'invert' }], null);
-    expect(afterInvert.excludeMask[5 * w + 5]).toBe(1);
+    // Inverting FG preserves existing BG pixels untouched
+    const afterInvert = replayMaskOps(gray, w, h, [bgStroke, { type: 'invert' }], null);
+    expect(afterInvert.backgroundMask[5 * w + 5]).toBe(1);
     expect(afterInvert.foregroundMask[5 * w + 5]).toBe(0);
     expect(afterInvert.foregroundMask[0]).toBe(1);
+
+    // Erasing (value: 0) clears both FG and BG back to unselected
+    const afterErase = replayMaskOps(
+      gray,
+      w,
+      h,
+      [bgStroke, { type: 'stroke', points: [{ x: 5, y: 5 }], radius: 2, value: 0 }],
+      null,
+    );
+    expect(afterErase.backgroundMask[5 * w + 5]).toBe(0);
+    expect(afterErase.foregroundMask[5 * w + 5]).toBe(0);
+    expect(afterErase.hasBackgroundMask).toBe(false);
   });
 
   it('returns the constant intensity for uniform images in computeHistogramAndOtsu', () => {
@@ -920,31 +975,42 @@ describe('bugfix regressions', () => {
     }
   });
 
-  it('computes exact non-cascading Chebyshev erosion bands quickly on a 200x200 map', () => {
+  it('computes exact non-cascading Chebyshev expansion bands quickly on a 200x200 map', () => {
     const N = 200;
     const space = buildMapOnlySpace(N);
     const geom = buildGridGeometry(space.frame, N, N, N, space.width, space.height);
-    const cov = new Float32Array(N * N);
+    const fgCov = new Float32Array(N * N);
+    const bgCov = new Float32Array(N * N);
     // Central 40x40 square [80..119] x [80..119] as foreground
     for (let j = 80; j < 120; j++) {
       for (let i = 80; i < 120; i++) {
-        cov[j * N + i] = 1;
+        fgCov[j * N + i] = 1;
       }
     }
-    const regions = classifyCells(cov, geom, {
-      ...DEFAULT_SLICE_SETTINGS,
-      bandFgCells: 5,
-      bandBgCells: 3,
-    });
-    // Deep interior [85..114] x [85..114] stays Foreground (30x30 = 900 cells)
-    expect(regions[85 * N + 85]).toBe(RegionCode.Foreground);
-    expect(regions[114 * N + 114]).toBe(RegionCode.Foreground);
-    // FG band [80..84] becomes Excluded
-    expect(regions[84 * N + 100]).toBe(RegionCode.Excluded);
-    expect(regions[80 * N + 100]).toBe(RegionCode.Excluded);
-    // BG band [77..79] becomes Excluded, [76] stays Background
-    expect(regions[77 * N + 100]).toBe(RegionCode.Excluded);
-    expect(regions[76 * N + 100]).toBe(RegionCode.Background);
+    // Separate 20x20 background patch [20..39] x [20..39]
+    for (let j = 20; j < 40; j++) {
+      for (let i = 20; i < 40; i++) {
+        bgCov[j * N + i] = 1;
+      }
+    }
+    const regions = classifyCells(
+      fgCov,
+      geom,
+      {
+        ...DEFAULT_SLICE_SETTINGS,
+        bandFgCells: 5,
+        bandBgCells: 3,
+      },
+      bgCov,
+    );
+    // Original FG [80..119] + expanded FG band [75..79] become Foreground; [74] stays Unselected
+    expect(regions[100 * N + 100]).toBe(RegionCode.Foreground);
+    expect(regions[75 * N + 100]).toBe(RegionCode.Foreground);
+    expect(regions[74 * N + 100]).toBe(RegionCode.Unselected);
+    // Original BG [20..39] + expanded BG band [17..19] become Background; [16] stays Unselected
+    expect(regions[25 * N + 25]).toBe(RegionCode.Background);
+    expect(regions[17 * N + 25]).toBe(RegionCode.Background);
+    expect(regions[16 * N + 25]).toBe(RegionCode.Unselected);
   });
 });
 
@@ -1265,7 +1331,7 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
     );
     expect(bfReg[0 * N + 0]).toBe(RegionCode.Foreground);
     expect(bfReg[1 * N + 1]).toBe(RegionCode.Foreground);
-    expect(bfReg[0 * N + 3]).toBe(RegionCode.Background);
+    expect(bfReg[0 * N + 3]).toBe(RegionCode.Unselected);
 
     // Toggling off "Show BF image" replays the exact same cell classification in map-only space
     const mapSpace = buildMapOnlySpace(N);
@@ -1320,7 +1386,7 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
       DEFAULT_SLICE_SETTINGS,
     );
     expect(copiedReg[0 * N + 0]).toBe(RegionCode.Foreground);
-    expect(copiedReg[1 * N + 1]).toBe(RegionCode.Background);
+    expect(copiedReg[1 * N + 1]).toBe(RegionCode.Unselected);
 
     // Session JSON round-trips dismissBf, manualPxPerMm, and op.space cleanly
     const sessionText = serializeSession(
@@ -1380,5 +1446,138 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
     expect(pTop!.y).toBeCloseTo(pBottom!.y, 5);
     // +X = +25 in [-100, 100] maps to x = 250 px
     expect(pTop!.x).toBeCloseTo(250, 5);
+  });
+
+  it('packs 256-entry RGBA colormap LUT identically to sampleColormap and caches it', () => {
+    for (const opt of COLORMAP_OPTIONS) {
+      const lut = getColormapPackedLut(opt.value);
+      expect(lut.length).toBe(256);
+      expect(getColormapPackedLut(opt.value)).toBe(lut); // cached instance
+      const bytes = new Uint8Array(lut.buffer, lut.byteOffset, lut.byteLength);
+      for (const idx of [0, 64, 128, 255]) {
+        const [r, g, b] = sampleColormap(opt.value, idx / 255);
+        expect(bytes[idx * 4]).toBe(r);
+        expect(bytes[idx * 4 + 1]).toBe(g);
+        expect(bytes[idx * 4 + 2]).toBe(b);
+        expect(bytes[idx * 4 + 3]).toBe(255);
+      }
+    }
+  });
+
+  it('short-circuits empty regions in computeSliceStatsAndBoxPlots with exact zero/NaN stats', () => {
+    const regions = new Uint8Array([
+      RegionCode.Unselected,
+      RegionCode.Unselected,
+      RegionCode.NoData,
+      RegionCode.Unselected,
+    ]);
+    const maps = {
+      shift: new Float64Array([7.5, 7.6, Number.NaN, 7.7]),
+      fwhm: new Float64Array([0.5, 0.6, 0.7, 0.8]),
+      amplitude: new Float64Array([100, 200, 300, 400]),
+    };
+    const { stats, boxPlots } = computeSliceStatsAndBoxPlots(maps, regions);
+    expect(stats.counts).toEqual({ foreground: 0, background: 0, unselected: 3, nodata: 1 });
+    expect(stats.foreground.shift.n).toBe(0);
+    expect(stats.foreground.shift.nExcluded).toBe(0);
+    expect(Number.isNaN(stats.foreground.shift.mean)).toBe(true);
+    expect(stats.background.shift.n).toBe(0);
+    expect(boxPlots.shift.foreground.n).toBe(0);
+    expect(boxPlots.shift.background.n).toBe(0);
+  });
+
+  it('detects out-of-bounds scan frames and segments full map in compact scan mask space', () => {
+    // 2048x2048 BF @ 3134.2 px/mm with 21x21 scan @ 0.2 mm step -> 12537x12537 px frame
+    const frame = computeAutoFitCentreFrame({
+      fitCenterX: 1024,
+      fitCenterY: 1024,
+      effectivePxPerMm: 3134.2,
+      stepMm: 0.2,
+      N: 21,
+      imgWidth: 2048,
+      imgHeight: 2048,
+    })!;
+    expect(isFrameOutsideImage(frame, 2048, 2048)).toBe(true);
+    expect(isFrameOutsideImage({ left: 100, top: 100, right: 500, bottom: 500 }, 2048, 2048)).toBe(
+      false,
+    );
+
+    const bfGeom = buildGridGeometry(frame, 21, 21, 21, 2048, 2048);
+    const compact = buildMapOnlySpace(21);
+    const maskGeom = buildGridGeometry(compact.frame, 21, 21, 21, compact.width, compact.height);
+
+    // Draw a marquee covering the entire 21x21 scan in BF viewer coordinates (extends far beyond 0..2048)
+    const op: MaskOp = {
+      type: 'polygon',
+      value: 1,
+      target: 'foreground',
+      space: gridSpaceFromGeom(bfGeom, false),
+      points: [
+        { x: bfGeom.measuredLeft, y: bfGeom.measuredTop },
+        { x: bfGeom.measuredLeft + bfGeom.measuredWidth, y: bfGeom.measuredTop },
+        {
+          x: bfGeom.measuredLeft + bfGeom.measuredWidth,
+          y: bfGeom.measuredTop + bfGeom.measuredHeight,
+        },
+        { x: bfGeom.measuredLeft, y: bfGeom.measuredTop + bfGeom.measuredHeight },
+      ],
+    };
+
+    const dummyMaps = {
+      shift: new Float64Array(21 * 21).fill(6.2),
+      fwhm: new Float64Array(21 * 21).fill(0.8),
+      amplitude: new Float64Array(21 * 21).fill(400),
+    };
+    const replayed = replayMaskOps(new Uint8Array(0), compact.width, compact.height, [op], null, {
+      geom: maskGeom,
+      maps: dummyMaps,
+      mapOnly: true,
+      bfFallback: { gray: new Uint8Array(2048 * 2048).fill(120), width: 2048, height: 2048, geom: bfGeom },
+    });
+    const cov = computeCellCoverage(replayed.foregroundMask, compact.width, compact.height, maskGeom);
+    const regions = classifyCells(cov, maskGeom, DEFAULT_SLICE_SETTINGS);
+    let fgCount = 0;
+    for (let i = 0; i < regions.length; i++) {
+      if (regions[i] === RegionCode.Foreground) fgCount++;
+    }
+    expect(fgCount).toBe(21 * 21);
+  });
+
+  it('fills remaining unselected pixels with fillUnselected without overwriting the other category and round-trips in session JSON', () => {
+    const w = 4;
+    const h = 4;
+    const gray = new Uint8Array(w * h).fill(100);
+    // Paint a 2x2 FG region, then bucket-fill the rest as Background
+    const ops: MaskOp[] = [
+      {
+        type: 'polygon',
+        value: 1,
+        target: 'foreground',
+        points: [
+          { x: 0, y: 0 },
+          { x: 2, y: 0 },
+          { x: 2, y: 2 },
+          { x: 0, y: 2 },
+        ],
+      },
+      { type: 'fillUnselected', target: 'background' },
+    ];
+    const replayed = replayMaskOps(gray, w, h, ops, null);
+    let fg = 0;
+    let bg = 0;
+    for (let i = 0; i < w * h; i++) {
+      expect(replayed.foregroundMask[i]! + replayed.backgroundMask[i]!).toBe(1);
+      if (replayed.foregroundMask[i] === 1) fg++;
+      if (replayed.backgroundMask[i] === 1) bg++;
+    }
+    expect(fg).toBe(4);
+    expect(bg).toBe(12);
+    expect(replayed.hasBackgroundMask).toBe(true);
+
+    const parsed = parseSession(
+      serializeSession({ s1: { ops, settings: DEFAULT_SLICE_SETTINGS, reviewed: true } }),
+    );
+    expect(parsed.slices.s1?.ops).toEqual(ops);
+    expect(parsed.slices.s1?.reviewed).toBe(true);
   });
 });

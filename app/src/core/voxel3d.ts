@@ -21,7 +21,7 @@ export interface VoxelVolumeData {
   normCoords: Float32Array;
   /** Parameter value per voxel */
   values: Float32Array;
-  /** RegionCode per voxel (0=BG, 1=FG, 2=Excluded) */
+  /** RegionCode per voxel (0=Unselected, 1=FG, 2=BG) */
   regions: Uint8Array;
   /** Voxel physical size in µm */
   dxUm: number;
@@ -131,7 +131,7 @@ export function buildVoxelVolume(
       const rowOff = j * geom.N;
       for (let i = 0; i < geom.nx; i++) {
         const idx = rowOff + i;
-        const reg = regs ? regs[idx]! : RegionCode.Background;
+        const reg = regs ? regs[idx]! : RegionCode.Unselected;
         if (reg === RegionCode.NoData) continue;
         const v = data[idx]!;
         if (!Number.isFinite(v)) continue;

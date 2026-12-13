@@ -91,12 +91,14 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                   </p>
                 </li>
                 <li>
-                  <strong>Segment Foreground, Background &amp; Excluded</strong>
+                  <strong>Segment Foreground &amp; Background</strong>
                   <p>
-                    Use <em>Auto (Otsu)</em> or drag the histogram threshold, then refine with{' '}
+                    Maps load with nothing selected. Choose <em>Foreground</em> or{' '}
+                    <em>Background</em>, then select areas with <em>Marquee</em> (<kbd>S</kbd>),{' '}
                     <em>Lasso</em> (<kbd>L</kbd>), <em>Brush</em> (<kbd>B</kbd>), <em>Polygon</em>{' '}
-                    (<kbd>P</kbd>), or <em>Excluded</em>. Click any Brillouin map below
-                    the viewer to maximize it and segment directly on Shift, FWHM, or Amplitude.
+                    (<kbd>P</kbd>), or <em>Auto (Otsu)</em> / histogram thresholding. Click any
+                    Brillouin map below the viewer to maximize it and segment directly on Shift,
+                    FWHM, or Amplitude.
                   </p>
                 </li>
                 <li>
@@ -134,34 +136,33 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                 <ul>
                   <li>
                     <strong>Direct:</strong> Computes the exact fractional overlap of your
-                    full-resolution mask inside each Brillouin scan cell via a summed-area table.
-                    Cells with coverage &ge; cutoff become <strong>Foreground</strong>; others
-                    become <strong>Background</strong>.
+                    full-resolution FG and BG masks inside each Brillouin scan cell via a
+                    summed-area table. Cells with coverage &ge; <em>Feather</em> become{' '}
+                    <strong>Foreground</strong> or <strong>Background</strong>; others stay
+                    unselected.
                   </li>
                   <li>
                     <strong>Bilinear:</strong> Matches the Fiji workflow—downsamples the binary
-                    mask (0 / 255) to the map grid using bilinear area averaging. Only pure{' '}
-                    <span className="mono">255</span> cells become <strong>Foreground</strong>,{' '}
-                    <span className="mono">0</span> cells become <strong>Background</strong>, and
-                    aliased boundary cells (<span className="mono">1–254</span>) are automatically
-                    marked <strong>Excluded</strong>.
+                    FG/BG masks (0 / 255) to the map grid using bilinear area averaging. Only pure{' '}
+                    <span className="mono">255</span> cells are selected; aliased boundary cells (
+                    <span className="mono">0–254</span>) remain unselected.
                   </li>
                 </ul>
               </div>
 
               <div className="help-card">
-                <h4>Erosion Bands &amp; External Border</h4>
+                <h4>Expansion Bands &amp; External Border</h4>
                 <ul>
                   <li>
-                    <strong>FG / BG bands:</strong> Marks cells within <em>k</em> Chebyshev cells of
-                    the FG/BG boundary as <strong>Excluded</strong> to remove optical-PSF mixing at
-                    cell edges. Bands are non-cascading (evaluated simultaneously from the pre-band
-                    classification).
+                    <strong>FG / BG bands:</strong> Reversibly expands the Foreground or Background
+                    selection outward by <em>k</em> Chebyshev grid steps (into unselected cells and
+                    across touching FG/BG borders). Resetting back to{' '}
+                    <span className="mono">0</span> restores the exact original selection.
                   </li>
                   <li>
-                    <strong>Exclude external border:</strong> Excludes the 1-cell perimeter of the
+                    <strong>Exclude external border:</strong> Keeps the 1-cell perimeter of the
                     measured scan grid (<span className="mono">i = 0, nx−1</span> or{' '}
-                    <span className="mono">j = 0, ny−1</span>).
+                    <span className="mono">j = 0, ny−1</span>) unselected.
                   </li>
                 </ul>
               </div>
@@ -210,12 +211,11 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
               <div className="help-card">
                 <h4>Perceptual Colormaps &amp; Overlay Contrast</h4>
                 <p>
-                  All 4 colormaps are perceptually uniform. Grayscale (
-                  <strong>Grayscale</strong>) pairs with{' '}
-                  <strong>green FG / sky-blue BG</strong> overlays; color maps (
-                  <strong>Viridis, Cividis, Turbo</strong>) pair with a{' '}
-                  <strong>haloed magenta FG</strong> contour so markers stay visible on bright
-                  Brillouin peaks.
+                  All 4 colormaps are perceptually uniform with out-of-gamut region overlays and a
+                  subtle diagonal hatch on Background cells: <strong>Brightfield / Grayscale</strong>{' '}
+                  use <strong>green FG / blue BG</strong>, <strong>Viridis &amp; Cividis</strong>{' '}
+                  use <strong>magenta FG / amber-orange BG</strong>, and <strong>Turbo</strong> uses{' '}
+                  <strong>magenta FG / white BG</strong>.
                 </p>
               </div>
             </div>
@@ -230,9 +230,9 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                     <tbody>
                       <tr>
                         <td>
-                          <kbd>L</kbd> / <kbd>B</kbd> / <kbd>P</kbd> / <kbd>E</kbd> / <kbd>H</kbd>
+                          <kbd>L</kbd> / <kbd>P</kbd> / <kbd>S</kbd> / <kbd>G</kbd> / <kbd>B</kbd> / <kbd>E</kbd>
                         </td>
-                        <td>Lasso, Brush, Polygon, Eraser, Pan</td>
+                        <td>Lasso, Polygon, Marquee, Bucket, Brush, Eraser</td>
                       </tr>
                       <tr>
                         <td>

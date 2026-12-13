@@ -41,9 +41,11 @@ export const IconCube3D: React.FC<IconProps> = ({ size }) => (
   </Svg>
 );
 
-export const IconPan: React.FC<IconProps> = ({ size }) => (
+export const IconBucket: React.FC<IconProps> = ({ size }) => (
   <Svg size={size}>
-    <path d="M8 2v12M2 8h12M8 2 6.2 3.8M8 2l1.8 1.8M8 14l-1.8-1.8M8 14l1.8-1.8M2 8l1.8-1.8M2 8l1.8 1.8M14 8l-1.8-1.8M14 8l-1.8 1.8" />
+    <path d="M3.2 8.2 7.8 3.6a1.1 1.1 0 0 1 1.6 0l3.2 3.2a1.1 1.1 0 0 1 0 1.6l-3.8 3.8a1.6 1.6 0 0 1-2.3 0L3.2 9.5a1 1 0 0 1 0-1.3Z" />
+    <path d="M5.4 6 2.8 3.4" />
+    <path d="M13.2 10.6c.8 1.1 1.1 1.8 1.1 2.4a1.2 1.2 0 1 1-2.4 0c0-.6.4-1.3 1.3-2.4Z" fill="currentColor" stroke="none" />
   </Svg>
 );
 
@@ -77,6 +79,12 @@ export const IconLasso: React.FC<IconProps> = ({ size }) => (
     <ellipse cx="8" cy="6.8" rx="5.5" ry="4" />
     <circle cx="5.2" cy="10.2" r="1.2" />
     <path d="M5.2 11.4c0 1.4 1.2 2.4 3 2.4" />
+  </Svg>
+);
+
+export const IconMarquee: React.FC<IconProps> = ({ size }) => (
+  <Svg size={size}>
+    <rect x="2.5" y="3" width="11" height="10" rx="0.8" strokeDasharray="2.4 1.8" />
   </Svg>
 );
 
@@ -194,4 +202,23 @@ export const IconHelp: React.FC<IconProps> = ({ size }) => (
     <path d="M6.2 6.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.4-1.8 2.5" />
     <circle cx="8" cy="11.6" r="0.6" fill="currentColor" stroke="none" />
   </Svg>
+);
+
+export const IconMaximizeWin: React.FC = () => (
+  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+    <rect x="2" y="2" width="8" height="8" rx="0.8" />
+  </svg>
+);
+
+export const IconRestoreWin: React.FC = () => (
+  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
+    <rect x="1.8" y="3.6" width="6.6" height="6.6" rx="0.7" />
+    <path d="M3.6 3.6V2.2C3.6 1.9 3.9 1.6 4.2 1.6H9.8C10.1 1.6 10.4 1.9 10.4 2.2V7.8C10.4 8.1 10.1 8.4 9.8 8.4H8.4" />
+  </svg>
+);
+
+export const IconCloseWin: React.FC = () => (
+  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+    <path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" />
+  </svg>
 );

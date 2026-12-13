@@ -41,7 +41,8 @@ export function sanitizeFilename(id: string): string {
 }
 
 /**
- * Exports binary BF mask at full image resolution (mask_<id>.png).
+ * Exports pure binary mask PNG at full resolution (mask_<id>.png):
+ * Foreground = 255 (white), all non-foreground pixels = 0 (black / background).
  */
 export async function exportMaskPng(
   foregroundMask: Uint8Array,
@@ -55,7 +56,8 @@ export async function exportMaskPng(
   const ctx = canvas.getContext('2d')!;
   const imgData = ctx.createImageData(width, height);
   const d = imgData.data;
-  for (let i = 0; i < width * height; i++) {
+  const total = width * height;
+  for (let i = 0; i < total; i++) {
     const v = foregroundMask[i] === 1 ? 255 : 0;
     const p = i * 4;
     d[p] = v;
@@ -68,7 +70,9 @@ export async function exportMaskPng(
 }
 
 /**
- * Exports classified region map PNG (foreground / background / excluded / no-data).
+ * Exports classified region map PNG (foreground / background / no-data).
+ * When only Foreground is selected (no explicit Background), non-foreground data cells
+ * are exported as Background so exported region masks are complete FG-vs-BG maps.
  */
 export async function exportRegionMapPng(
   regions: Uint8Array,
@@ -82,12 +86,21 @@ export async function exportRegionMapPng(
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
+  let hasFg = false;
+  let hasBg = false;
+  for (let k = 0; k < regions.length; k++) {
+    if (regions[k] === RegionCode.Foreground) hasFg = true;
+    else if (regions[k] === RegionCode.Background) hasBg = true;
+  }
+  const treatUnselectedAsBg = hasFg && !hasBg;
+
   for (let j = 0; j < geom.N; j++) {
     for (let i = 0; i < geom.N; i++) {
       const code = regions[j * geom.N + i];
       if (code === RegionCode.Foreground) ctx.fillStyle = '#22c55e';
-      else if (code === RegionCode.Background) ctx.fillStyle = '#3b82f6';
-      else if (code === RegionCode.Excluded) ctx.fillStyle = '#f59e0b';
+      else if (code === RegionCode.Background || (treatUnselectedAsBg && code === RegionCode.Unselected)) {
+        ctx.fillStyle = '#3b82f6';
+      } else if (code === RegionCode.Unselected) ctx.fillStyle = '#1e293b';
       else ctx.fillStyle = '#334155';
       ctx.fillRect(i * cellPx, j * cellPx, cellPx, cellPx);
       ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
@@ -126,6 +139,8 @@ export async function exportCroppedBfPng(
 
 /**
  * Exports Overlay PNG: BF image with grid, mask, and regions as seen in the viewer.
+ * Handles scans that extend beyond the BF camera FOV by exporting the full physical
+ * scan/BF union (scaled cleanly to at most 2048 px on the longest side).
  */
 export async function exportOverlayPng(
   bfRgba: Uint8ClampedArray,
@@ -134,43 +149,80 @@ export async function exportOverlayPng(
   geom: GridGeometry | null,
   regions: Uint8Array | null,
   foregroundMask: Uint8Array | null,
-  excludeMask: Uint8Array | null,
+  backgroundMask: Uint8Array | null,
   options: {
     cropToScan: boolean;
     dismissBf?: boolean;
+    maskWidth?: number;
+    maskHeight?: number;
+    maskAlignedToScan?: boolean;
     paramData?: Float64Array | null;
     paramRange?: { min: number; max: number } | null;
     colormap?: ColormapName;
+    mapOpacity?: number;
     showMask: boolean;
     showRegions: boolean;
     showCentres: boolean;
   },
   sliceId: string,
 ): Promise<void> {
-  const sx = options.cropToScan && geom ? geom.cropRect.x : 0;
-  const sy = options.cropToScan && geom ? geom.cropRect.y : 0;
-  const sw = options.cropToScan && geom ? geom.cropRect.width : width;
-  const sh = options.cropToScan && geom ? geom.cropRect.height : height;
-
-  const canvas = document.createElement('canvas');
-  canvas.width = sw;
-  canvas.height = sh;
-  const ctx = canvas.getContext('2d')!;
-
-  if (options.dismissBf) {
-    ctx.fillStyle = '#05080f';
-    ctx.fillRect(0, 0, sw, sh);
-  } else {
-    const baseImg = ctx.createImageData(sw, sh);
-    for (let row = 0; row < sh; row++) {
-      const srcStart = ((sy + row) * width + sx) * 4;
-      const dstStart = row * sw * 4;
-      baseImg.data.set(bfRgba.subarray(srcStart, srcStart + sw * 4), dstStart);
+  let sx = 0;
+  let sy = 0;
+  let sw = width;
+  let sh = height;
+  if (geom) {
+    if (options.dismissBf || options.cropToScan) {
+      sx = geom.measuredLeft;
+      sy = geom.measuredTop;
+      sw = geom.measuredWidth;
+      sh = geom.measuredHeight;
+    } else {
+      const minX = Math.min(0, geom.measuredLeft);
+      const minY = Math.min(0, geom.measuredTop);
+      const maxX = Math.max(width, geom.measuredLeft + geom.measuredWidth);
+      const maxY = Math.max(height, geom.measuredTop + geom.measuredHeight);
+      sx = minX;
+      sy = minY;
+      sw = maxX - minX;
+      sh = maxY - minY;
     }
-    ctx.putImageData(baseImg, 0, 0);
   }
 
-  if (geom && options.paramData) {
+  const MAX_EXPORT_DIM = 2048;
+  const maxSide = Math.max(1, sw, sh);
+  const scale = maxSide > MAX_EXPORT_DIM ? MAX_EXPORT_DIM / maxSide : 1;
+  const outW = Math.max(1, Math.round(sw * scale));
+  const outH = Math.max(1, Math.round(sh * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#05080f';
+  ctx.fillRect(0, 0, outW, outH);
+
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.translate(-sx, -sy);
+
+  if (!options.dismissBf && width > 0 && height > 0 && bfRgba.length === width * height * 4) {
+    const bfCanvas = document.createElement('canvas');
+    bfCanvas.width = width;
+    bfCanvas.height = height;
+    const bfCtx = bfCanvas.getContext('2d')!;
+    const rgbaView =
+      bfRgba.buffer instanceof ArrayBuffer
+        ? new Uint8ClampedArray(bfRgba.buffer, bfRgba.byteOffset, bfRgba.byteLength)
+        : new Uint8ClampedArray(bfRgba);
+    bfCtx.putImageData(new ImageData(rgbaView, width, height), 0, 0);
+    ctx.drawImage(bfCanvas, 0, 0);
+  }
+
+  const effectiveMapAlpha = options.dismissBf
+    ? 1
+    : Math.max(0, Math.min(1, options.mapOpacity ?? 1));
+  if (geom && options.paramData && effectiveMapAlpha > 0) {
     let minVal = options.paramRange ? options.paramRange.min : Number.POSITIVE_INFINITY;
     let maxVal = options.paramRange ? options.paramRange.max : Number.NEGATIVE_INFINITY;
     if (!options.paramRange) {
@@ -187,11 +239,13 @@ export async function exportOverlayPng(
     const hasRange = Number.isFinite(minVal) && Number.isFinite(maxVal);
     const span = hasRange && maxVal > minVal ? maxVal - minVal : 1;
     const cmap = options.colormap ?? 'viridis';
+    ctx.save();
+    if (effectiveMapAlpha < 1) ctx.globalAlpha = effectiveMapAlpha;
     for (let j = 0; j < geom.ny; j++) {
       for (let i = 0; i < geom.nx; i++) {
         const v = options.paramData[j * geom.N + i]!;
-        const x0 = geom.interiorLeft + i * geom.cellStep - sx;
-        const y0 = geom.interiorTop + j * geom.cellStep - sy;
+        const x0 = geom.interiorLeft + i * geom.cellStep;
+        const y0 = geom.interiorTop + j * geom.cellStep;
         if (!Number.isFinite(v)) {
           ctx.fillStyle = '#1e293b';
         } else {
@@ -202,69 +256,92 @@ export async function exportOverlayPng(
         ctx.fillRect(x0, y0, geom.cellStep, geom.cellStep);
       }
     }
+    ctx.restore();
   }
 
-  if (options.showMask && (foregroundMask || excludeMask)) {
-    const expectedLen = width * height;
+  if (options.showMask && (foregroundMask || backgroundMask)) {
+    const mw = options.maskWidth ?? width;
+    const mh = options.maskHeight ?? height;
+    const expectedLen = mw * mh;
     const fgValid = Boolean(foregroundMask && foregroundMask.length === expectedLen);
-    const exValid = Boolean(excludeMask && excludeMask.length === expectedLen);
-    if (fgValid || exValid) {
-      const baseImg = ctx.getImageData(0, 0, sw, sh);
-      const d = baseImg.data;
-      for (let row = 0; row < sh; row++) {
-        const srcRow = (sy + row) * width + sx;
-        const dstRow = row * sw;
-        for (let col = 0; col < sw; col++) {
-          const sIdx = srcRow + col;
-          const p = (dstRow + col) * 4;
-          if (exValid && excludeMask![sIdx] === 1) {
-            d[p] = Math.round(d[p]! * 0.55 + 245 * 0.45);
-            d[p + 1] = Math.round(d[p + 1]! * 0.55 + 158 * 0.45);
-            d[p + 2] = Math.round(d[p + 2]! * 0.55 + 11 * 0.45);
-          } else if (fgValid && foregroundMask![sIdx] === 1) {
-            d[p] = Math.round(d[p]! * 0.55 + 34 * 0.45);
-            d[p + 1] = Math.round(d[p + 1]! * 0.55 + 197 * 0.45);
-            d[p + 2] = Math.round(d[p + 2]! * 0.55 + 94 * 0.45);
-          }
+    const bgValid = Boolean(backgroundMask && backgroundMask.length === expectedLen);
+    if ((fgValid || bgValid) && mw > 0 && mh > 0) {
+      const maskCanvas = document.createElement('canvas');
+      maskCanvas.width = mw;
+      maskCanvas.height = mh;
+      const mCtx = maskCanvas.getContext('2d')!;
+      const mImg = mCtx.createImageData(mw, mh);
+      const md = mImg.data;
+      for (let i = 0; i < expectedLen; i++) {
+        const p = i * 4;
+        if (fgValid && foregroundMask![i] === 1) {
+          md[p] = 34;
+          md[p + 1] = 197;
+          md[p + 2] = 94;
+          md[p + 3] = 115;
+        } else if (bgValid && backgroundMask![i] === 1) {
+          md[p] = 59;
+          md[p + 1] = 130;
+          md[p + 2] = 246;
+          md[p + 3] = 115;
         }
       }
-      ctx.putImageData(baseImg, 0, 0);
+      mCtx.putImageData(mImg, 0, 0);
+      if (options.maskAlignedToScan && geom) {
+        ctx.drawImage(
+          maskCanvas,
+          1,
+          1,
+          Math.max(1, mw - 2),
+          Math.max(1, mh - 2),
+          geom.interiorLeft,
+          geom.interiorTop,
+          geom.interiorSize,
+          geom.interiorSize,
+        );
+      } else {
+        ctx.drawImage(maskCanvas, 0, 0);
+      }
     }
   }
 
   if (geom && regions && options.showRegions) {
+    const lineW = Math.max(1 / scale, 0.75);
+    const centreR = Math.max(1.5 / scale, 1);
     for (let j = 0; j < geom.ny; j++) {
       for (let i = 0; i < geom.nx; i++) {
-        const x0 = geom.interiorLeft + i * geom.cellStep - sx;
-        const y0 = geom.interiorTop + j * geom.cellStep - sy;
+        const x0 = geom.interiorLeft + i * geom.cellStep;
+        const y0 = geom.interiorTop + j * geom.cellStep;
         const code = regions[j * geom.N + i];
         if (code === RegionCode.Foreground) {
           ctx.fillStyle = 'rgba(34, 197, 94, 0.28)';
           ctx.strokeStyle = 'rgba(74, 222, 128, 0.75)';
+          ctx.fillRect(x0, y0, geom.cellStep, geom.cellStep);
         } else if (code === RegionCode.Background) {
-          ctx.fillStyle = 'rgba(59, 130, 246, 0.20)';
-          ctx.strokeStyle = 'rgba(96, 165, 250, 0.65)';
-        } else if (code === RegionCode.Excluded) {
-          ctx.fillStyle = 'rgba(245, 158, 11, 0.32)';
-          ctx.strokeStyle = 'rgba(251, 191, 36, 0.8)';
+          ctx.fillStyle = 'rgba(59, 130, 246, 0.24)';
+          ctx.strokeStyle = 'rgba(96, 165, 250, 0.75)';
+          ctx.fillRect(x0, y0, geom.cellStep, geom.cellStep);
+        } else if (code === RegionCode.Unselected) {
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
         } else {
           ctx.fillStyle = 'rgba(100, 116, 139, 0.35)';
           ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
+          ctx.fillRect(x0, y0, geom.cellStep, geom.cellStep);
         }
-        ctx.fillRect(x0, y0, geom.cellStep, geom.cellStep);
-        ctx.lineWidth = 1;
+        ctx.lineWidth = lineW;
         ctx.strokeRect(x0, y0, geom.cellStep, geom.cellStep);
 
         if (options.showCentres && code !== RegionCode.NoData) {
           ctx.fillStyle = '#f8fafc';
           ctx.beginPath();
-          ctx.arc(x0 + geom.cellStep / 2, y0 + geom.cellStep / 2, 1.5, 0, Math.PI * 2);
+          ctx.arc(x0 + geom.cellStep / 2, y0 + geom.cellStep / 2, centreR, 0, Math.PI * 2);
           ctx.fill();
         }
       }
     }
   }
 
+  ctx.restore();
   await canvasToPngDownload(canvas, `overlay_${sanitizeFilename(sliceId)}.png`);
 }
 

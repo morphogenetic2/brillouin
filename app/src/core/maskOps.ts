@@ -2,6 +2,7 @@ import type {
   CropRect,
   GridGeometry,
   MaskOp,
+  MaskTarget,
   ObjectPolarity,
   OpGridSpace,
   ParameterKey,
@@ -277,17 +278,24 @@ export function computeMapHistogramAndOtsu(
 }
 
 /**
- * Appends or replaces the last threshold op (so dragging the histogram marker is one undoable step).
+ * Appends or replaces the last threshold op for the same target (so dragging the histogram marker is one undoable step).
  */
 export function upsertThresholdOp(
   ops: readonly MaskOp[],
   threshold: number,
   object: ObjectPolarity,
+  target: MaskTarget = 'foreground',
 ): MaskOp[] {
   const next = ops.slice();
   const clamped = Math.max(0, Math.min(255, Math.round(threshold)));
-  const newOp: MaskOp = { type: 'threshold', threshold: clamped, object };
-  if (next.length > 0 && next[next.length - 1]!.type === 'threshold') {
+  const newOp: MaskOp = {
+    type: 'threshold',
+    threshold: clamped,
+    object,
+    ...(target !== 'foreground' ? { target } : {}),
+  };
+  const last = next.length > 0 ? next[next.length - 1]! : null;
+  if (last && last.type === 'threshold' && (last.target ?? 'foreground') === target) {
     next[next.length - 1] = newOp;
   } else {
     next.push(newOp);
@@ -296,7 +304,7 @@ export function upsertThresholdOp(
 }
 
 /**
- * Appends or replaces the last mapThreshold op for the same parameter
+ * Appends or replaces the last mapThreshold op for the same parameter and target
  * (so dragging the parameter-map histogram marker is one undoable step).
  */
 export function upsertMapThresholdOp(
@@ -304,11 +312,23 @@ export function upsertMapThresholdOp(
   param: ParameterKey,
   threshold: number,
   object: ObjectPolarity,
+  target: MaskTarget = 'foreground',
 ): MaskOp[] {
   const next = ops.slice();
-  const newOp: MaskOp = { type: 'mapThreshold', param, threshold, object };
+  const newOp: MaskOp = {
+    type: 'mapThreshold',
+    param,
+    threshold,
+    object,
+    ...(target !== 'foreground' ? { target } : {}),
+  };
   const last = next.length > 0 ? next[next.length - 1]! : null;
-  if (last && last.type === 'mapThreshold' && last.param === param) {
+  if (
+    last &&
+    last.type === 'mapThreshold' &&
+    last.param === param &&
+    (last.target ?? 'foreground') === target
+  ) {
     next[next.length - 1] = newOp;
   } else {
     next.push(newOp);
@@ -597,13 +617,14 @@ function applyRemoveSmall(mask: Uint8Array, width: number, height: number, minPi
 
 export interface ReplayedMasks {
   foregroundMask: Uint8Array;
-  excludeMask: Uint8Array;
-  hasManualExclude: boolean;
+  backgroundMask: Uint8Array;
+  hasBackgroundMask: boolean;
 }
 
 /**
  * Deterministically replays an ordered MaskOp log on a grayscale BF image,
- * producing both the foreground mask and any manual-exclude mask.
+ * producing mutually exclusive foreground and background binary masks.
+ * Unassigned pixels remain 0 in both masks (unselected).
  */
 export function replayMaskOps(
   gray: Uint8Array,
@@ -615,8 +636,8 @@ export function replayMaskOps(
 ): ReplayedMasks {
   const total = width * height;
   const fgMask = new Uint8Array(total);
-  const exMask = new Uint8Array(total);
-  let hasManualExclude = false;
+  const bgMask = new Uint8Array(total);
+  let hasBackgroundMask = false;
 
   const targetMapOnly = Boolean(mapCtx?.mapOnly);
   const dstSpace: OpGridSpace | null = mapCtx
@@ -641,8 +662,12 @@ export function replayMaskOps(
     switch (op.type) {
       case 'threshold': {
         const t = op.threshold;
+        const isBg = op.target === 'background';
+        const dstMask = isBg ? bgMask : fgMask;
+        const otherMask = isBg ? fgMask : bgMask;
+        if (isBg) hasBackgroundMask = true;
         if (targetMapOnly) {
-          fgMask.fill(0);
+          dstMask.fill(0);
           const bf = mapCtx?.bfFallback;
           if (bf && mapCtx && mapCtx.geom.cellStep > 0 && bf.geom.cellStep > 0) {
             const scale = bf.geom.cellStep / mapCtx.geom.cellStep;
@@ -659,9 +684,14 @@ export function replayMaskOps(
                 );
                 if (bx < 0 || bx >= bf.width) continue;
                 const dstIdx = dstRow + x;
-                if (hasManualExclude && exMask[dstIdx] === 1) continue;
                 const gv = bf.gray[bfRow + bx]!;
-                fgMask[dstIdx] = (op.object === 'dark' ? gv <= t : gv >= t) ? 1 : 0;
+                const hit = op.object === 'dark' ? gv <= t : gv >= t;
+                if (hit) {
+                  dstMask[dstIdx] = 1;
+                  otherMask[dstIdx] = 0;
+                } else {
+                  dstMask[dstIdx] = 0;
+                }
               }
             }
           }
@@ -669,17 +699,31 @@ export function replayMaskOps(
         }
         if (op.object === 'dark') {
           for (let i = 0; i < total; i++) {
-            fgMask[i] = (!hasManualExclude || exMask[i] === 0) && gray[i]! <= t ? 1 : 0;
+            if (gray[i]! <= t) {
+              dstMask[i] = 1;
+              otherMask[i] = 0;
+            } else {
+              dstMask[i] = 0;
+            }
           }
         } else {
           for (let i = 0; i < total; i++) {
-            fgMask[i] = (!hasManualExclude || exMask[i] === 0) && gray[i]! >= t ? 1 : 0;
+            if (gray[i]! >= t) {
+              dstMask[i] = 1;
+              otherMask[i] = 0;
+            } else {
+              dstMask[i] = 0;
+            }
           }
         }
         break;
       }
       case 'mapThreshold': {
-        fgMask.fill(0);
+        const isBg = op.target === 'background';
+        const dstMask = isBg ? bgMask : fgMask;
+        const otherMask = isBg ? fgMask : bgMask;
+        if (isBg) hasBackgroundMask = true;
+        dstMask.fill(0);
         if (mapCtx) {
           const { geom, maps } = mapCtx;
           const data = maps[op.param];
@@ -703,9 +747,8 @@ export function replayMaskOps(
               for (let y = iy0; y <= iy1; y++) {
                 const rowOff = y * width;
                 for (let x = ix0; x <= ix1; x++) {
-                  if (!hasManualExclude || exMask[rowOff + x] === 0) {
-                    fgMask[rowOff + x] = 1;
-                  }
+                  dstMask[rowOff + x] = 1;
+                  otherMask[rowOff + x] = 0;
                 }
               }
             }
@@ -717,19 +760,20 @@ export function replayMaskOps(
         const remap = resolveOpGeometry(op.space);
         const pts = remap ? remapPointsBetweenSpaces(op.points, remap.src, remap.dst) : op.points;
         const rad = remap ? Math.max(0.5, op.radius * remap.scale) : op.radius;
-        if (op.target === 'excluded') {
-          if (op.value === 1) {
-            hasManualExclude = true;
-            applyStroke(exMask, width, height, pts, rad, 1);
-            applyStroke(fgMask, width, height, pts, rad, 0);
-          } else {
-            applyStroke(exMask, width, height, pts, rad, 0);
+        if (op.value === 0) {
+          // Erasing clears selection from both FG and BG so erased pixels become unselected
+          applyStroke(fgMask, width, height, pts, rad, 0);
+          if (hasBackgroundMask) {
+            applyStroke(bgMask, width, height, pts, rad, 0);
           }
+        } else if (op.target === 'background') {
+          hasBackgroundMask = true;
+          applyStroke(bgMask, width, height, pts, rad, 1);
+          applyStroke(fgMask, width, height, pts, rad, 0);
         } else {
-          // Painting or erasing foreground also clears any excluded pixels underneath
-          applyStroke(fgMask, width, height, pts, rad, op.value);
-          if (hasManualExclude) {
-            applyStroke(exMask, width, height, pts, rad, 0);
+          applyStroke(fgMask, width, height, pts, rad, 1);
+          if (hasBackgroundMask) {
+            applyStroke(bgMask, width, height, pts, rad, 0);
           }
         }
         break;
@@ -738,38 +782,55 @@ export function replayMaskOps(
       case 'lasso': {
         const remap = resolveOpGeometry(op.space);
         const pts = remap ? remapPointsBetweenSpaces(op.points, remap.src, remap.dst) : op.points;
-        if (op.target === 'excluded') {
-          if (op.value === 1) {
-            hasManualExclude = true;
-            applyPolygon(exMask, width, height, pts, 1);
-            applyPolygon(fgMask, width, height, pts, 0);
-          } else {
-            applyPolygon(exMask, width, height, pts, 0);
+        if (op.value === 0) {
+          applyPolygon(fgMask, width, height, pts, 0);
+          if (hasBackgroundMask) {
+            applyPolygon(bgMask, width, height, pts, 0);
           }
+        } else if (op.target === 'background') {
+          hasBackgroundMask = true;
+          applyPolygon(bgMask, width, height, pts, 1);
+          applyPolygon(fgMask, width, height, pts, 0);
         } else {
-          // Painting or erasing foreground also clears any excluded pixels underneath
-          applyPolygon(fgMask, width, height, pts, op.value);
-          if (hasManualExclude) {
-            applyPolygon(exMask, width, height, pts, 0);
+          applyPolygon(fgMask, width, height, pts, 1);
+          if (hasBackgroundMask) {
+            applyPolygon(bgMask, width, height, pts, 0);
           }
         }
         break;
       }
       case 'invert': {
+        const isBg = op.target === 'background';
+        const dstMask = isBg ? bgMask : fgMask;
+        const otherMask = isBg ? fgMask : bgMask;
+        if (isBg) hasBackgroundMask = true;
         for (let i = 0; i < total; i++) {
-          if (hasManualExclude && exMask[i] === 1) {
-            fgMask[i] = 0;
+          if (otherMask[i] === 1) {
+            dstMask[i] = 0;
           } else {
-            fgMask[i] = fgMask[i] === 1 ? 0 : 1;
+            dstMask[i] = dstMask[i] === 1 ? 0 : 1;
           }
         }
         break;
       }
       case 'fillHoles': {
-        applyFillHoles(fgMask, width, height);
-        if (hasManualExclude) {
-          for (let i = 0; i < total; i++) {
-            if (exMask[i] === 1) fgMask[i] = 0;
+        const isBg = op.target === 'background';
+        const dstMask = isBg ? bgMask : fgMask;
+        const otherMask = isBg ? fgMask : bgMask;
+        applyFillHoles(dstMask, width, height);
+        for (let i = 0; i < total; i++) {
+          if (otherMask[i] === 1) dstMask[i] = 0;
+        }
+        break;
+      }
+      case 'fillUnselected': {
+        const isBg = op.target === 'background';
+        const dstMask = isBg ? bgMask : fgMask;
+        const otherMask = isBg ? fgMask : bgMask;
+        if (isBg) hasBackgroundMask = true;
+        for (let i = 0; i < total; i++) {
+          if (otherMask[i] === 0 && dstMask[i] === 0) {
+            dstMask[i] = 1;
           }
         }
         break;
@@ -778,23 +839,24 @@ export function replayMaskOps(
         if (pxPerMm !== null && pxPerMm > 0 && op.minAreaUm2 > 0) {
           const pxPerUm = pxPerMm / 1000;
           const minPixels = op.minAreaUm2 * pxPerUm * pxPerUm;
-          applyRemoveSmall(fgMask, width, height, minPixels);
+          const dstMask = op.target === 'background' ? bgMask : fgMask;
+          applyRemoveSmall(dstMask, width, height, minPixels);
         }
         break;
       }
     }
   }
 
-  // Re-check if excludeMask still has any 1s after erasures
-  if (hasManualExclude) {
-    hasManualExclude = false;
+  // Re-check if backgroundMask still has any 1s after erasures / overwrites
+  if (hasBackgroundMask) {
+    hasBackgroundMask = false;
     for (let i = 0; i < total; i++) {
-      if (exMask[i] === 1) {
-        hasManualExclude = true;
+      if (bgMask[i] === 1) {
+        hasBackgroundMask = true;
         break;
       }
     }
   }
 
-  return { foregroundMask: fgMask, excludeMask: exMask, hasManualExclude };
+  return { foregroundMask: fgMask, backgroundMask: bgMask, hasBackgroundMask };
 }

@@ -34,13 +34,29 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
 }) => {
   const [tTestVariant, setTTestVariant] = useState<TTestVariant>('student');
 
-  const fg = boxPlots ? boxPlots[selectedParam].foreground : null;
-  const bg = boxPlots ? boxPlots[selectedParam].background : null;
-  const ex = boxPlots ? boxPlots[selectedParam].excluded : null;
-  const showEx = Boolean(ex && ex.n > 0);
+  const fg = boxPlots?.[selectedParam]?.foreground ?? null;
+  const bg = boxPlots?.[selectedParam]?.background ?? null;
+  const hasFg = Boolean(
+    fg &&
+      fg.n > 0 &&
+      Number.isFinite(fg.min) &&
+      Number.isFinite(fg.max) &&
+      Number.isFinite(fg.q1) &&
+      Number.isFinite(fg.q3) &&
+      Number.isFinite(fg.median),
+  );
+  const hasBg = Boolean(
+    bg &&
+      bg.n > 0 &&
+      Number.isFinite(bg.min) &&
+      Number.isFinite(bg.max) &&
+      Number.isFinite(bg.q1) &&
+      Number.isFinite(bg.q3) &&
+      Number.isFinite(bg.median),
+  );
 
-  const fgStats = stats ? stats.foreground[selectedParam] : null;
-  const bgStats = stats ? stats.background[selectedParam] : null;
+  const fgStats = stats?.foreground?.[selectedParam] ?? null;
+  const bgStats = stats?.background?.[selectedParam] ?? null;
 
   const tTest = useMemo(
     () => computeTwoSampleTTest(fgStats, bgStats, tTestVariant),
@@ -48,13 +64,10 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
   );
 
   const vals: number[] = [];
-  for (const s of [fg, bg, showEx ? ex : null]) {
-    if (s && s.n > 0) {
-      vals.push(s.min, s.max);
-    }
-  }
+  if (hasFg && fg) vals.push(fg.min, fg.max);
+  if (hasBg && bg) vals.push(bg.min, bg.max);
 
-  const hasData = vals.length > 0;
+  const hasData = hasFg || hasBg;
   let yMin = hasData ? Math.min(...vals) : 0;
   let yMax = hasData ? Math.max(...vals) : 1;
   if (yMax <= yMin) {
@@ -77,9 +90,10 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
 
   const yToPx = (v: number) => padT + ((yMax - v) / (yMax - yMin)) * plotH;
 
-  const fgX = padL + (w - padL - padR) * (showEx ? 0.2 : 0.3);
-  const bgX = padL + (w - padL - padR) * (showEx ? 0.5 : 0.7);
-  const exX = padL + (w - padL - padR) * 0.8;
+  const plotW = w - padL - padR;
+  const centerX = padL + plotW * 0.5;
+  const fgX = hasFg && hasBg ? padL + plotW * 0.3 : centerX;
+  const bgX = hasFg && hasBg ? padL + plotW * 0.7 : centerX;
 
   const renderBox = (box: BoxPlotStats | null, cx: number, color: string, label: string) => {
     const boxW = 46;
@@ -145,8 +159,10 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
             {(() => {
               const seenY = new Set<number>();
               const circles: React.ReactNode[] = [];
-              for (let idx = 0; idx < box.outliers.length; idx++) {
-                const py = yToPx(box.outliers[idx]!);
+              for (let idx = 0; idx < (box.outliers?.length ?? 0); idx++) {
+                const ov = box.outliers[idx];
+                if (ov === undefined || !Number.isFinite(ov)) continue;
+                const py = yToPx(ov);
                 const bucket = Math.round(py * 2);
                 if (seenY.has(bucket)) continue;
                 seenY.add(bucket);
@@ -245,8 +261,8 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
             {PARAM_LABELS[selectedParam]}
           </text>
 
-          {/* FG vs BG significance bracket */}
-          {hasData && tTest && (
+          {/* FG vs BG significance bracket (only when both FG and BG are selected) */}
+          {hasFg && hasBg && tTest && (
             <g>
               <path
                 d={`M ${fgX} 24 V 19 H ${bgX} V 24`}
@@ -269,27 +285,19 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
           )}
 
           {hasData ? (
-            showEx ? (
-              <>
-                {renderBox(fg, fgX, '#22c55e', 'Foreground')}
-                {renderBox(bg, bgX, '#3b82f6', 'Background')}
-                {renderBox(ex, exX, '#f59e0b', 'Excluded')}
-              </>
-            ) : (
-              <>
-                {renderBox(fg, fgX, '#22c55e', 'Foreground')}
-                {renderBox(bg, bgX, '#3b82f6', 'Background')}
-              </>
-            )
+            <>
+              {hasFg && renderBox(fg, fgX, '#22c55e', 'Foreground')}
+              {hasBg && renderBox(bg, bgX, '#3b82f6', 'Background')}
+            </>
           ) : (
             <text
-              x={padL + (w - padL - padR) / 2}
+              x={centerX}
               y={yLabelY}
               textAnchor="middle"
               fill="#64748b"
               fontSize={12}
             >
-              No data for {PARAM_LABELS[selectedParam]}
+              No selection for {PARAM_LABELS[selectedParam]}
             </text>
           )}
         </svg>
@@ -305,6 +313,9 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
                 <strong>Student</strong> assumes equal variances (pooled SD).{' '}
                 <strong>Welch</strong> allows unequal variances and sample sizes—often preferred
                 when cells have higher variance than the surrounding medium.
+                <br />
+                <em>Note:</em> Pixel-level tests treat each scan point as independent; dense
+                oversampled maps may have spatial correlation between neighbouring points.
               </HelpTip>
             </span>
             <div className="ttest-variant-toggle" role="group" aria-label="t-test variance assumption">

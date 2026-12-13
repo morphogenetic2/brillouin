@@ -1,9 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   COLORMAP_OPTIONS,
   colormapCssGradient,
   getColormapOverlayStyle,
-  sampleColormap,
+  getColormapPackedLut,
 } from '../core/colormaps';
 import { RegionCode, type ColormapName, type GridGeometry, type ParameterKey } from '../core/types';
 import { HelpTip } from './HelpTip';
@@ -51,22 +51,34 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenRef = useRef<HTMLCanvasElement | null>(null);
 
-  let minVal = fixedRange ? fixedRange.min : Number.POSITIVE_INFINITY;
-  let maxVal = fixedRange ? fixedRange.max : Number.NEGATIVE_INFINITY;
-
-  if (!fixedRange && data && geom) {
-    for (let j = 0; j < geom.ny; j++) {
-      for (let i = 0; i < geom.nx; i++) {
-        const v = data[j * geom.N + i]!;
-        if (Number.isFinite(v)) {
-          if (v < minVal) minVal = v;
-          if (v > maxVal) maxVal = v;
+  const { minVal, maxVal, hasRange } = useMemo(() => {
+    if (fixedRange) {
+      return {
+        minVal: fixedRange.min,
+        maxVal: fixedRange.max,
+        hasRange: Number.isFinite(fixedRange.min) && Number.isFinite(fixedRange.max),
+      };
+    }
+    let min = Number.POSITIVE_INFINITY;
+    let max = Number.NEGATIVE_INFINITY;
+    if (data && geom) {
+      for (let j = 0; j < geom.ny; j++) {
+        const rowOff = j * geom.N;
+        for (let i = 0; i < geom.nx; i++) {
+          const v = data[rowOff + i]!;
+          if (Number.isFinite(v)) {
+            if (v < min) min = v;
+            if (v > max) max = v;
+          }
         }
       }
     }
-  }
-
-  const hasRange = Number.isFinite(minVal) && Number.isFinite(maxVal);
+    return {
+      minVal: min,
+      maxVal: max,
+      hasRange: Number.isFinite(min) && Number.isFinite(max),
+    };
+  }, [fixedRange, data, geom]);
 
   const cols = geom ? (mapOnly ? geom.nx : geom.N) : 0;
   const rows = geom ? (mapOnly ? geom.ny : geom.N) : 0;
@@ -100,7 +112,8 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
     const imgData = offCtx.createImageData(cols, rows);
     const u32 = new Uint32Array(imgData.data.buffer);
     const noDataPacked = packRgba(30, 41, 59, 255);
-    const span = hasRange && maxVal > minVal ? maxVal - minVal : 1;
+    const cmapLut = getColormapPackedLut(colormap);
+    const invSpan = hasRange && maxVal > minVal ? 1 / (maxVal - minVal) : 0;
 
     for (let j = 0; j < rows; j++) {
       const mapRow = j * geom.N;
@@ -108,24 +121,14 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
       for (let i = 0; i < cols; i++) {
         const idx = mapRow + i;
         const v = data[idx]!;
-        const reg = regions ? regions[idx] : RegionCode.Background;
+        const reg = regions ? regions[idx] : RegionCode.Unselected;
         if (reg === RegionCode.NoData || !Number.isFinite(v)) {
           u32[dstRow + i] = noDataPacked;
         } else {
-          const t = hasRange ? (v - minVal) / span : 0.5;
-          let [r, g, b] = sampleColormap(colormap, t);
-          if (reg === RegionCode.Excluded) {
-            if (colormap === 'gray') {
-              r = Math.round(r * 0.55 + 245 * 0.45);
-              g = Math.round(g * 0.55 + 158 * 0.45);
-              b = Math.round(b * 0.55 + 11 * 0.45);
-            } else {
-              r = Math.round(r * 0.38 + 15 * 0.62);
-              g = Math.round(g * 0.38 + 23 * 0.62);
-              b = Math.round(b * 0.38 + 42 * 0.62);
-            }
-          }
-          u32[dstRow + i] = packRgba(r, g, b, 255);
+          let t = hasRange && invSpan > 0 ? (v - minVal) * invSpan : 0.5;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          u32[dstRow + i] = cmapLut[(t * 255 + 0.5) | 0]!;
         }
       }
     }
@@ -135,7 +138,7 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(off, 0, 0, widthPx, heightPx);
 
-    // Batched NaN & Excluded diagonal hatches (only when cells are >= 4 px wide so hatches stay crisp)
+    // Batched NaN diagonal hatches (only when cells are >= 4 px wide so hatches stay crisp)
     if (cellPx >= 4) {
       ctx.beginPath();
       let hasNan = false;
@@ -144,7 +147,7 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
         const y = j * cellPx;
         for (let i = 0; i < cols; i++) {
           const idx = mapRow + i;
-          const reg = regions ? regions[idx] : RegionCode.Background;
+          const reg = regions ? regions[idx] : RegionCode.Unselected;
           if (reg === RegionCode.NoData || !Number.isFinite(data[idx]!)) {
             const x = i * cellPx;
             ctx.moveTo(x, y + cellPx);
@@ -158,32 +161,9 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
         ctx.lineWidth = 1;
         ctx.stroke();
       }
-
-      if (regions && colormap !== 'gray') {
-        ctx.beginPath();
-        let hasEx = false;
-        for (let j = 0; j < rows; j++) {
-          const mapRow = j * geom.N;
-          const y = j * cellPx;
-          for (let i = 0; i < cols; i++) {
-            const idx = mapRow + i;
-            if (regions[idx] === RegionCode.Excluded && Number.isFinite(data[idx]!)) {
-              const x = i * cellPx;
-              ctx.moveTo(x, y);
-              ctx.lineTo(x + cellPx, y + cellPx);
-              hasEx = true;
-            }
-          }
-        }
-        if (hasEx) {
-          ctx.strokeStyle = 'rgba(248, 250, 252, 0.85)';
-          ctx.lineWidth = 1;
-          ctx.stroke();
-        }
-      }
     }
 
-    // Colormap-aware borders: green/blue on grayscale; white BG + haloed magenta FG on Viridis/Cividis/Turbo
+    // Colormap-aware borders: green/blue on grayscale; haloed sky-blue BG & magenta FG on Viridis/Cividis/Turbo
     if (regions) {
       const overlay = getColormapOverlayStyle(colormap);
       const drawBorder = (targetCode: number, stroke: string, widthPxBorder: number) => {
@@ -217,9 +197,8 @@ const SingleParameterMap: React.FC<SingleMapProps> = ({
         ctx.stroke();
       };
       const baseW = Math.max(1.5, cellPx * 0.14);
-      if (maxDim <= 80) {
-        drawBorder(RegionCode.Background, overlay.bgBorderRgba, baseW * 0.85);
-      }
+      drawBorder(RegionCode.Background, 'rgba(0, 0, 0, 0.85)', baseW * 1.7);
+      drawBorder(RegionCode.Background, overlay.bgHex, baseW * 0.95);
       drawBorder(RegionCode.Foreground, 'rgba(0, 0, 0, 0.9)', baseW * 1.9);
       drawBorder(RegionCode.Foreground, overlay.fgHex, baseW);
     }

@@ -66,6 +66,7 @@ export class AnalysisWorkerClient {
   private pending = new Map<number, PendingEntry>();
   private latestAnalyzeSeq = new Map<string, number>();
   private loadedSlices = new Set<string>();
+  private inFlightHydrations = new Map<string, Promise<void>>();
 
   private ensureWorker(): Worker {
     if (this.worker) return this.worker;
@@ -121,7 +122,9 @@ export class AnalysisWorkerClient {
       entry.reject(reason);
     }
     this.pending.clear();
+    this.latestAnalyzeSeq.clear();
     this.loadedSlices.clear();
+    this.inFlightHydrations.clear();
   }
 
   hasSlice(sliceId: string): boolean {
@@ -129,12 +132,16 @@ export class AnalysisWorkerClient {
   }
 
   async hydrateSlice(args: HydrateSliceArgs): Promise<void> {
+    if (this.hasSlice(args.sliceId)) return;
+    const existing = this.inFlightHydrations.get(args.sliceId);
+    if (existing) return existing;
+
     const requestId = this.nextRequestId++;
     const grayCopy = new Uint8Array(args.inpaintedGray);
     const shiftCopy = new Float64Array(args.shiftMap);
     const fwhmCopy = new Float64Array(args.fwhmMap);
     const ampCopy = new Float64Array(args.amplitudeMap);
-    await this.send<void>(
+    const promise = this.send<void>(
       {
         type: 'hydrateSlice',
         requestId,
@@ -153,7 +160,13 @@ export class AnalysisWorkerClient {
       },
       [grayCopy.buffer, shiftCopy.buffer, fwhmCopy.buffer, ampCopy.buffer],
       args.sliceId,
-    );
+    ).finally(() => {
+      if (this.inFlightHydrations.get(args.sliceId) === promise) {
+        this.inFlightHydrations.delete(args.sliceId);
+      }
+    });
+    this.inFlightHydrations.set(args.sliceId, promise);
+    return promise;
   }
 
   private send<T>(req: WorkerRequest, transfer: Transferable[] = [], sliceId?: string): Promise<T> {
@@ -177,12 +190,14 @@ export class AnalysisWorkerClient {
     const requestId = this.nextRequestId++;
     this.latestAnalyzeSeq.clear();
     this.loadedSlices.clear();
+    this.inFlightHydrations.clear();
     await this.send<void>({ type: 'clearAll', requestId });
   }
 
   async removeSlice(sliceId: string): Promise<void> {
     this.latestAnalyzeSeq.delete(sliceId);
     this.loadedSlices.delete(sliceId);
+    this.inFlightHydrations.delete(sliceId);
     if (!this.worker) return;
     const requestId = this.nextRequestId++;
     await this.send<void>({ type: 'removeSlice', requestId, sliceId }, [], sliceId);

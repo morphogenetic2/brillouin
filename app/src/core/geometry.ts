@@ -149,6 +149,18 @@ export function computeAutoFitCentreFrame(params: AutoFrameParams): FrameRect | 
   return frameAtFitCentre(cx, cy, sidePx);
 }
 
+/**
+ * Returns true if any edge of `frame` lies outside the [0..imgWidth-1] x [0..imgHeight-1]
+ * brightfield image bounds (e.g. when the Brillouin scan is larger than the BF camera FOV).
+ */
+export function isFrameOutsideImage(
+  frame: FrameRect,
+  imgWidth: number,
+  imgHeight: number,
+): boolean {
+  return frame.left < 0 || frame.top < 0 || frame.right >= imgWidth || frame.bottom >= imgHeight;
+}
+
 export interface MapOnlySpace {
   width: number;
   height: number;

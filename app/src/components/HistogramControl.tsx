@@ -47,6 +47,7 @@ export const HistogramControl: React.FC<HistogramControlProps> = ({
     const svg = svgRef.current;
     if (!svg) return isByte ? 128 : minVal + span / 2;
     const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0) return isByte ? 128 : minVal + span / 2;
     const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     if (isByte) return Math.round(frac * 255);
     return minVal + frac * span;

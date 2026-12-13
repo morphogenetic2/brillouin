@@ -42,6 +42,12 @@ function validatePoints(raw: unknown): Point[] | null {
   return out;
 }
 
+function validateTarget(raw: unknown): 'foreground' | 'background' | undefined | null {
+  if (raw === undefined) return undefined;
+  if (raw === 'foreground' || raw === 'background') return raw;
+  return null;
+}
+
 function validateOp(raw: unknown): MaskOp | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -49,24 +55,35 @@ function validateOp(raw: unknown): MaskOp | null {
     case 'threshold': {
       if (!isFiniteNumber(obj.threshold)) return null;
       if (obj.object !== 'dark' && obj.object !== 'bright') return null;
-      return { type: 'threshold', threshold: obj.threshold, object: obj.object };
+      const target = validateTarget(obj.target);
+      if (target === null) return null;
+      return {
+        type: 'threshold',
+        threshold: obj.threshold,
+        object: obj.object,
+        ...(target ? { target } : {}),
+      };
     }
     case 'mapThreshold': {
       if (obj.param !== 'shift' && obj.param !== 'fwhm' && obj.param !== 'amplitude') return null;
       if (!isFiniteNumber(obj.threshold)) return null;
       if (obj.object !== 'dark' && obj.object !== 'bright') return null;
-      return { type: 'mapThreshold', param: obj.param, threshold: obj.threshold, object: obj.object };
+      const target = validateTarget(obj.target);
+      if (target === null) return null;
+      return {
+        type: 'mapThreshold',
+        param: obj.param,
+        threshold: obj.threshold,
+        object: obj.object,
+        ...(target ? { target } : {}),
+      };
     }
     case 'stroke': {
       const points = validatePoints(obj.points);
       if (!points || !isFiniteNumber(obj.radius)) return null;
       if (obj.value !== 0 && obj.value !== 1) return null;
-      const target =
-        obj.target === undefined
-          ? undefined
-          : obj.target === 'foreground' || obj.target === 'excluded'
-            ? obj.target
-            : null;
+      const isLegacyExcluded = obj.target === 'excluded';
+      const target = isLegacyExcluded ? undefined : validateTarget(obj.target);
       if (target === null) return null;
       const space = obj.space === undefined ? undefined : validateOpSpace(obj.space);
       if (space === null) return null;
@@ -74,7 +91,7 @@ function validateOp(raw: unknown): MaskOp | null {
         type: 'stroke',
         points,
         radius: obj.radius,
-        value: obj.value,
+        value: isLegacyExcluded ? 0 : obj.value,
         ...(target ? { target } : {}),
         ...(space ? { space } : {}),
       };
@@ -84,30 +101,43 @@ function validateOp(raw: unknown): MaskOp | null {
       const points = validatePoints(obj.points);
       if (!points) return null;
       if (obj.value !== 0 && obj.value !== 1) return null;
-      const target =
-        obj.target === undefined
-          ? undefined
-          : obj.target === 'foreground' || obj.target === 'excluded'
-            ? obj.target
-            : null;
+      const isLegacyExcluded = obj.target === 'excluded';
+      const target = isLegacyExcluded ? undefined : validateTarget(obj.target);
       if (target === null) return null;
       const space = obj.space === undefined ? undefined : validateOpSpace(obj.space);
       if (space === null) return null;
       return {
         type: obj.type,
         points,
-        value: obj.value,
+        value: isLegacyExcluded ? 0 : obj.value,
         ...(target ? { target } : {}),
         ...(space ? { space } : {}),
       };
     }
-    case 'invert':
-      return { type: 'invert' };
-    case 'fillHoles':
-      return { type: 'fillHoles' };
+    case 'invert': {
+      const target = validateTarget(obj.target);
+      if (target === null) return null;
+      return target ? { type: 'invert', target } : { type: 'invert' };
+    }
+    case 'fillHoles': {
+      const target = validateTarget(obj.target);
+      if (target === null) return null;
+      return target ? { type: 'fillHoles', target } : { type: 'fillHoles' };
+    }
+    case 'fillUnselected': {
+      const target = validateTarget(obj.target);
+      if (target === null) return null;
+      return target ? { type: 'fillUnselected', target } : { type: 'fillUnselected' };
+    }
     case 'removeSmall': {
       if (!isFiniteNumber(obj.minAreaUm2) || obj.minAreaUm2 < 0) return null;
-      return { type: 'removeSmall', minAreaUm2: obj.minAreaUm2 };
+      const target = validateTarget(obj.target);
+      if (target === null) return null;
+      return {
+        type: 'removeSmall',
+        minAreaUm2: obj.minAreaUm2,
+        ...(target ? { target } : {}),
+      };
     }
     default:
       return null;
@@ -250,11 +280,20 @@ export function parseSession(jsonText: string): SessionFile {
       manualPxPerMm = entry.manualPxPerMm;
     }
 
+    let reviewed: boolean | undefined;
+    if (entry.reviewed !== undefined) {
+      if (typeof entry.reviewed !== 'boolean') {
+        throw new Error(`Malformed reviewed flag in slice "${id}"`);
+      }
+      reviewed = entry.reviewed;
+    }
+
     outSlices[id] = {
       ops,
       settings,
       ...(frame ? { frame } : {}),
       ...(manualPxPerMm !== undefined ? { manualPxPerMm } : {}),
+      ...(reviewed !== undefined ? { reviewed } : {}),
     };
   }
 

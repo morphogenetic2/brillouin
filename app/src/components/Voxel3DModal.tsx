@@ -15,11 +15,18 @@ import {
   type VoxelSortScratch,
 } from '../core/voxel3d';
 import { triggerBlobDownload } from '../utils/canvasExports';
+import { DualRangeSlider } from './DualRangeSlider';
+import { IconCloseWin, IconMaximizeWin, IconRestoreWin } from './Icons';
 
 interface Voxel3DModalProps {
   slices: readonly VoxelSliceInput[];
   initialColormap: ColormapName;
-  onApplyCutoffTo2D: (param: ParameterKey, threshold: number, keepHigher: boolean) => void;
+  onApplyCutoffTo2D: (
+    param: ParameterKey,
+    threshold: number,
+    keepHigher: boolean,
+    fillRemainingBg: boolean,
+  ) => void;
   onClose: () => void;
 }
 
@@ -185,7 +192,6 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
   const [colorMode, setColorMode] = useState<'parameter' | 'region'>('parameter');
   const [showFg, setShowFg] = useState(true);
   const [showBg, setShowBg] = useState(true);
-  const [showEx, setShowEx] = useState(true);
   const [voxelFill, setVoxelFill] = useState(1.0); // 0.4..1.0 (1.0 = touching)
   const [alpha, setAlpha] = useState(1.0); // 0.05..1.0
   const [valueWeightedAlpha, setValueWeightedAlpha] = useState(true);
@@ -193,10 +199,11 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
   // Symmetric cutoff: -95..+95 (0 = off; >0 removes lower values / keeps >= T; <0 removes higher values / keeps <= T)
   const [valueCutoffPct, setValueCutoffPct] = useState(0);
   const [confirmApply2D, setConfirmApply2D] = useState(false);
-  // Symmetric clipping planes: -95..+95 (0 = off; >0 removes low side; <0 removes high side)
-  const [clipX, setClipX] = useState(0);
-  const [clipY, setClipY] = useState(0);
-  const [clipZ, setClipZ] = useState(0);
+  const [applyFillRemainingBg, setApplyFillRemainingBg] = useState(true);
+  // Dual-end clipping ranges: [minPct, maxPct] in [0..100] ([0, 100] = no clipping)
+  const [clipX, setClipX] = useState<[number, number]>([0, 100]);
+  const [clipY, setClipY] = useState<[number, number]>([0, 100]);
+  const [clipZ, setClipZ] = useState<[number, number]>([0, 100]);
   const [useStageOffset, setUseStageOffset] = useState(false);
   const [showAxes, setShowAxes] = useState(true);
   const [occludeAxes, setOccludeAxes] = useState(true);
@@ -378,12 +385,12 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
       return { visibleCount: 0, offsets: new Float32Array(0), colors: new Float32Array(0) };
     }
     const invSpan = maxVal > minVal ? 1 / (maxVal - minVal) : 0;
-    const xMinCut = clipX > 0 ? clipX / 100 - 1e-4 : -1;
-    const xMaxCut = clipX < 0 ? 1 - Math.abs(clipX) / 100 + 1e-4 : 2;
-    const yMinCut = clipY > 0 ? clipY / 100 - 1e-4 : -1;
-    const yMaxCut = clipY < 0 ? 1 - Math.abs(clipY) / 100 + 1e-4 : 2;
-    const zMinCut = clipZ > 0 ? clipZ / 100 - 1e-4 : -1;
-    const zMaxCut = clipZ < 0 ? 1 - Math.abs(clipZ) / 100 + 1e-4 : 2;
+    const xMinCut = clipX[0] > 0 ? clipX[0] / 100 - 1e-4 : -1;
+    const xMaxCut = clipX[1] < 100 ? clipX[1] / 100 + 1e-4 : 2;
+    const yMinCut = clipY[0] > 0 ? clipY[0] / 100 - 1e-4 : -1;
+    const yMaxCut = clipY[1] < 100 ? clipY[1] / 100 + 1e-4 : 2;
+    const zMinCut = clipZ[0] > 0 ? clipZ[0] / 100 - 1e-4 : -1;
+    const zMaxCut = clipZ[1] < 100 ? clipZ[1] / 100 + 1e-4 : 2;
 
     const offsets = new Float32Array(count * 3);
     const colors = new Float32Array(count * 4);
@@ -399,8 +406,9 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
         if (!showFg) continue;
       } else if (reg === RegionCode.Background) {
         if (!showBg) continue;
-      } else if (reg === RegionCode.Excluded) {
-        if (!showEx) continue;
+      } else if (reg === RegionCode.Unselected) {
+        // Show unselected voxels when viewing the full volume (both FG & BG on); hide when isolating one region
+        if (!showFg || !showBg) continue;
       }
 
       const p3 = k * 3;
@@ -439,9 +447,9 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
           colors[d4 + 1] = 0.51;
           colors[d4 + 2] = 0.96;
         } else {
-          colors[d4] = 0.96;
-          colors[d4 + 1] = 0.62;
-          colors[d4 + 2] = 0.04;
+          colors[d4] = 0.45;
+          colors[d4 + 1] = 0.52;
+          colors[d4 + 2] = 0.62;
         }
       } else {
         const lutIdx = ((t * 255 + 0.5) | 0) * 3;
@@ -462,7 +470,6 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     volume,
     showFg,
     showBg,
-    showEx,
     clipX,
     clipY,
     clipZ,
@@ -1390,6 +1397,10 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
           startPan[2] + (endPan[2] - startPan[2]) * ease,
         ];
         cam.distance = startDist + (endDist - startDist) * ease;
+        if (rafIdRef.current !== null) {
+          window.cancelAnimationFrame(rafIdRef.current);
+          rafIdRef.current = null;
+        }
         renderSceneRef.current(false);
         if (rawT < 1) {
           cameraAnimRef.current = window.requestAnimationFrame(step);
@@ -1507,6 +1518,12 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     }
   };
 
+  const handleGizmoPointerCancel = () => {
+    if (!gizmoDragRef.current) return;
+    gizmoDragRef.current = null;
+    scheduleRender();
+  };
+
   const handleGizmoPointerLeave = () => {
     if (gizmoDragRef.current) return;
     if (gizmoHoverRef.current !== null || gizmoBgHoverRef.current) {
@@ -1584,25 +1601,27 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
               {volume.count.toLocaleString()} voxels
             </span>
           </div>
-          <div className="btn-row">
+          <div className="modal-win-controls">
             <button
               type="button"
-              className={`small${isFullscreen ? ' active' : ''}`}
-              title={isFullscreen ? 'Restore default modal size' : 'Expand to full window'}
+              className={`modal-win-btn${isFullscreen ? ' active' : ''}`}
+              aria-label={isFullscreen ? 'Restore window size' : 'Maximize window'}
+              title={isFullscreen ? 'Restore' : 'Maximize'}
               onClick={() => {
                 setIsFullscreen((v) => !v);
                 setModalSize(null);
               }}
             >
-              {isFullscreen ? 'Restore' : 'Full screen'}
+              {isFullscreen ? <IconRestoreWin /> : <IconMaximizeWin />}
             </button>
             <button
               type="button"
-              className="danger small"
+              className="modal-win-btn modal-win-close"
               aria-label="Close 3D Explorer"
+              title="Close (Esc)"
               onClick={onClose}
             >
-              × Close
+              <IconCloseWin />
             </button>
           </div>
         </div>
@@ -1625,6 +1644,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
                   onPointerDown={handlePointerDown}
                   onPointerMove={handlePointerMove}
                   onPointerUp={handlePointerUp}
+                  onPointerCancel={handlePointerUp}
                 />
                 <canvas
                   ref={overlayCanvasRef}
@@ -1656,6 +1676,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
                       onPointerDown={handleGizmoPointerDown}
                       onPointerMove={handleGizmoPointerMove}
                       onPointerUp={handleGizmoPointerUp}
+                      onPointerCancel={handleGizmoPointerCancel}
                       onPointerLeave={handleGizmoPointerLeave}
                     />
                   </div>
@@ -1770,15 +1791,6 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
                   />
                   <span className="legend-dot" style={{ background: 'var(--bg-color)' }} />
                   Background
-                </label>
-                <label className="check-row">
-                  <input
-                    type="checkbox"
-                    checked={showEx}
-                    onChange={(e) => setShowEx(e.target.checked)}
-                  />
-                  <span className="legend-dot" style={{ background: 'var(--ex-color)' }} />
-                  Excluded
                 </label>
               </div>
             </div>
@@ -1911,6 +1923,14 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
                       </span>
                       .
                     </div>
+                    <label className="check-row" style={{ fontSize: 11 }}>
+                      <input
+                        type="checkbox"
+                        checked={applyFillRemainingBg}
+                        onChange={(e) => setApplyFillRemainingBg(e.target.checked)}
+                      />
+                      Fill remaining as Background
+                    </label>
                     <div className="btn-row">
                       <button
                         type="button"
@@ -1918,7 +1938,12 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
                         style={{ flex: 1 }}
                         onClick={() => {
                           setConfirmApply2D(false);
-                          onApplyCutoffTo2D(param, cutoffInfo.threshold, cutoffInfo.keepHigher);
+                          onApplyCutoffTo2D(
+                            param,
+                            cutoffInfo.threshold,
+                            cutoffInfo.keepHigher,
+                            applyFillRemainingBg,
+                          );
                         }}
                       >
                         Replace &amp; Apply
@@ -1977,56 +2002,57 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
             <div className="divider" />
 
             <div>
-              <div className="panel-title">Clipping Planes</div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="panel-title">
+                <span>Clipping Planes</span>
+                {(clipX[0] > 0 ||
+                  clipX[1] < 100 ||
+                  clipY[0] > 0 ||
+                  clipY[1] < 100 ||
+                  clipZ[0] > 0 ||
+                  clipZ[1] < 100) && (
+                  <button
+                    type="button"
+                    className="small"
+                    style={{ fontSize: 10, padding: '1px 6px', textTransform: 'none' }}
+                    onClick={() => {
+                      setClipX([0, 100]);
+                      setClipY([0, 100]);
+                      setClipZ([0, 100]);
+                    }}
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {(
                   [
-                    ['X clip', clipX, setClipX],
-                    ['Y clip', clipY, setClipY],
-                    ['Z clip', clipZ, setClipZ],
+                    ['X clip', clipX, setClipX, '#f87171'],
+                    ['Y clip', clipY, setClipY, '#4ade80'],
+                    ['Z clip', clipZ, setClipZ, '#38bdf8'],
                   ] as const
-                ).map(([label, val, setter]) => (
-                  <div key={label}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-                      <span className="muted">{label}</span>
-                      <span className="mono">
-                        {val === 0
-                          ? 'Off'
-                          : val > 0
-                            ? `≥ ${val}%`
-                            : `≤ ${100 - Math.abs(val)}%`}
-                      </span>
+                ).map(([label, range, setter, color]) => {
+                  const active = range[0] > 0 || range[1] < 100;
+                  return (
+                    <div key={label}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 2 }}>
+                        <span className="muted" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          <span className="legend-dot" style={{ background: color, width: 7, height: 7 }} />
+                          {label}
+                        </span>
+                        <span className="mono">
+                          {active ? `${range[0]}% – ${range[1]}%` : 'Off'}
+                        </span>
+                      </div>
+                      <DualRangeSlider
+                        label={label}
+                        value={range}
+                        accentColor={color}
+                        onChange={setter}
+                      />
                     </div>
-                    <input
-                      type="range"
-                      aria-label={label}
-                      title="Double-click to reset to 0"
-                      min={-95}
-                      max={95}
-                      value={val}
-                      onChange={(e) => setter(Number(e.target.value))}
-                      onDoubleClick={() => setter(0)}
-                    />
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        fontSize: 10,
-                        color: 'var(--text-muted)',
-                      }}
-                    >
-                      <span>← Cut high</span>
-                      <span
-                        style={{ cursor: 'pointer' }}
-                        title="Click to reset to 0"
-                        onClick={() => setter(0)}
-                      >
-                        0
-                      </span>
-                      <span>Cut low →</span>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 

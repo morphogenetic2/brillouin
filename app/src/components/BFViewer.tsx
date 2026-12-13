@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { getColormapOverlayStyle, sampleColormap } from '../core/colormaps';
+import { getColormapOverlayStyle, getColormapPackedLut } from '../core/colormaps';
+import { isFrameOutsideImage } from '../core/geometry';
 import type { InputFileItem } from '../core/parsers';
 import { IconFit, IconFolder } from './Icons';
 import {
@@ -14,7 +15,26 @@ import {
   type RegionCodeValue,
 } from '../core/types';
 
-export type ViewerTool = 'pan' | 'brush' | 'eraser' | 'polygon' | 'lasso';
+export type ViewerTool = 'brush' | 'eraser' | 'marquee' | 'polygon' | 'lasso' | 'bucket';
+
+function makeBucketCursor(dropHex: string): string {
+  return `url("data:image/svg+xml,${encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22">' +
+      '<g fill="none" stroke="#0f172a" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M4.5 11.2 10.6 5.1a1.4 1.4 0 0 1 2 0l4.3 4.3a1.4 1.4 0 0 1 0 2l-5 5a2 2 0 0 1-2.8 0L4.5 12.8a1.2 1.2 0 0 1 0-1.6Z"/>' +
+      '<path d="M7.5 8.2 3.8 4.5"/>' +
+      '</g>' +
+      '<g fill="none" stroke="#f8fafc" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
+      `<path d="M4.5 11.2 10.6 5.1a1.4 1.4 0 0 1 2 0l4.3 4.3a1.4 1.4 0 0 1 0 2l-5 5a2 2 0 0 1-2.8 0L4.5 12.8a1.2 1.2 0 0 1 0-1.6Z" fill="${dropHex}" fill-opacity="0.4"/>` +
+      '<path d="M7.5 8.2 3.8 4.5"/>' +
+      '</g>' +
+      `<path d="M18 14.2c1.1 1.5 1.6 2.5 1.6 3.3a1.6 1.6 0 1 1-3.2 0c0-.8.5-1.8 1.6-3.3Z" fill="${dropHex}" stroke="#0f172a" stroke-width="1"/>` +
+      '</svg>',
+  )}") 18 18, crosshair`;
+}
+
+const BUCKET_CURSOR_FG = makeBucketCursor('#22c55e');
+const BUCKET_CURSOR_BG = makeBucketCursor('#3b82f6');
 
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x11223344]).buffer)[0] === 0x44;
 function packRgba(r: number, g: number, b: number, a: number): number {
@@ -109,12 +129,15 @@ interface BFViewerProps {
   height: number;
   maskWidth: number;
   maskHeight: number;
+  maskAlignedToScan?: boolean;
+  roiNotFound?: boolean;
+  scalePxPerMm?: number | null;
   frame: FrameRect | null;
   geom: GridGeometry | null;
   regions: Uint8Array | null;
   maps: Record<ParameterKey, Float64Array> | null;
   foregroundMask: Uint8Array | null;
-  excludeMask: Uint8Array | null;
+  backgroundMask: Uint8Array | null;
   tool: ViewerTool;
   maskTarget: MaskTarget;
   eraseMode: boolean;
@@ -132,11 +155,13 @@ interface BFViewerProps {
   activeParamRange: { min: number; max: number } | null;
   colormap: ColormapName;
   regionOpacity: number; // 0..1
+  mapOpacity?: number; // 0..1 (overlay alpha of parameter map over BF image)
   isBusy: boolean;
   isLoading?: boolean;
   loadProgress?: { done: number; total: number } | null;
   isModalOpen?: boolean;
   onChangeRegionOpacity: (v: number) => void;
+  onChangeMapOpacity?: (v: number) => void;
   onSelectParamMap: (p: ParameterKey) => void;
   onCloseParamMap: () => void;
   onViewerContextMenu: (e: React.MouseEvent, cell: { i: number; j: number } | null) => void;
@@ -150,6 +175,7 @@ interface BFViewerProps {
   onCommitStroke: (points: Point[], radius: number, value: 0 | 1, target: MaskTarget) => void;
   onCommitPolygon: (points: Point[], value: 0 | 1, target: MaskTarget) => void;
   onCommitLasso: (points: Point[], value: 0 | 1, target: MaskTarget) => void;
+  onBucketFill: (target: MaskTarget) => void;
 }
 
 export const BFViewer: React.FC<BFViewerProps> = ({
@@ -158,12 +184,15 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   height,
   maskWidth,
   maskHeight,
+  maskAlignedToScan = false,
+  roiNotFound = false,
+  scalePxPerMm = null,
   frame,
   geom,
   regions,
   maps,
   foregroundMask,
-  excludeMask,
+  backgroundMask,
   tool,
   maskTarget,
   eraseMode,
@@ -181,11 +210,13 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   activeParamRange,
   colormap,
   regionOpacity,
+  mapOpacity = 1,
   isBusy,
   isLoading = false,
   loadProgress = null,
   isModalOpen = false,
   onChangeRegionOpacity,
+  onChangeMapOpacity,
   onSelectParamMap,
   onCloseParamMap,
   onViewerContextMenu,
@@ -199,6 +230,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   onCommitStroke,
   onCommitPolygon,
   onCommitLasso,
+  onBucketFill,
 }) => {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -233,15 +265,18 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     cols: number;
     rows: number;
     fgContour: Path2D | null;
+    bgContour: Path2D | null;
+    bgHatch: Path2D | null;
     nanHatch: Path2D | null;
-    exHatch: Path2D | null;
   } | null>(null);
 
   // View transform & interactive drawing live in refs -> zero React re-renders during mousemove/brush/pan/zoom
   const viewRef = useRef({ scale: 1, offsetX: 0, offsetY: 0 });
+  const fitScaleRef = useRef(1);
   const cursorImgRef = useRef<Point | null>(null);
   const panStartRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
   const draftStrokeRef = useRef<Point[] | null>(null);
+  const draftMarqueeRef = useRef<{ start: Point; end: Point } | null>(null);
   const activeDrawRef = useRef<{ value: 0 | 1; target: MaskTarget; tool: ViewerTool }>({
     value: 1,
     target: 'foreground',
@@ -254,6 +289,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   const [isPanning, setIsPanning] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [isScanningDrop, setIsScanningDrop] = useState(false);
+  const [dismissedRoiWarning, setDismissedRoiWarning] = useState(false);
   const dragDepthRef = useRef(0);
   const [draftPolygon, setDraftPolygon] = useState<Point[]>([]);
   const lastPolygonCloseMsRef = useRef(0);
@@ -296,11 +332,20 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   // Clear in-progress drawing when switching slices
   useEffect(() => {
     draftStrokeRef.current = null;
+    draftMarqueeRef.current = null;
     panStartRef.current = null;
     setIsPanning(false);
     setDraftPolygon([]);
+    setDismissedRoiWarning(false);
     scheduleRender();
   }, [bfRgba, scheduleRender]);
+
+  // Clear in-progress polygon when switching away from the polygon tool
+  useEffect(() => {
+    if (tool !== 'polygon') {
+      setDraftPolygon((prev) => (prev.length > 0 ? [] : prev));
+    }
+  }, [tool]);
 
   // Offscreen BF image cache
   useEffect(() => {
@@ -316,7 +361,11 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       c.height = height;
     }
     const ctx = c.getContext('2d')!;
-    const imgData = new ImageData(new Uint8ClampedArray(bfRgba), width, height);
+    const rgbaView =
+      bfRgba.buffer instanceof ArrayBuffer
+        ? new Uint8ClampedArray(bfRgba.buffer, bfRgba.byteOffset, bfRgba.byteLength)
+        : new Uint8ClampedArray(bfRgba);
+    const imgData = new ImageData(rgbaView, width, height);
     ctx.putImageData(imgData, 0, 0);
     bfCanvasRef.current = c;
     scheduleRender();
@@ -364,6 +413,8 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     const imgData = ctx.createImageData(cols, rows);
     const u32 = new Uint32Array(imgData.data.buffer);
     const noDataCol = packRgba(30, 41, 59, 255);
+    const cmapLut = getColormapPackedLut(colormap);
+    const invSpan = hasRange && maxVal > minVal ? 1 / span : 0;
 
     for (let j = 0; j < rows; j++) {
       const mapRow = j * geom.N;
@@ -377,9 +428,10 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         if (!Number.isFinite(v)) {
           u32[dstRow + i] = noDataCol;
         } else {
-          const t = hasRange ? (v - minVal) / span : 0.5;
-          const [r, g, b] = sampleColormap(colormap, t);
-          u32[dstRow + i] = packRgba(r, g, b, 255);
+          let t = hasRange && invSpan > 0 ? (v - minVal) * invSpan : 0.5;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          u32[dstRow + i] = cmapLut[(t * 255 + 0.5) | 0]!;
         }
       }
     }
@@ -407,20 +459,16 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     const isColorMap = activeParamMap !== null || dismissBf;
     const mapOverlay = getColormapOverlayStyle(colormap);
     const [fgR, fgG, fgB] = mapOverlay.fgRgb;
+    const [bgR, bgG, bgB] = mapOverlay.bgRgb;
 
+    // Subtle interior fills so underlying Brillouin values stay clean and legible;
+    // BG gets an additional seamless 45-deg diagonal hatch and both get crisp haloed borders.
     const fgFill = isColorMap
-      ? packRgba(fgR, fgG, fgB, Math.round(0.28 * 255))
-      : packRgba(34, 197, 94, Math.round(0.42 * 255));
+      ? packRgba(fgR, fgG, fgB, Math.round(0.18 * 255))
+      : packRgba(34, 197, 94, Math.round(0.30 * 255));
     const bgFill = isColorMap
-      ? mapOverlay.useGreenBlue
-        ? packRgba(56, 189, 248, Math.round(0.18 * 255))
-        : 0
-      : packRgba(59, 130, 246, Math.round(0.30 * 255));
-    const exFill = isColorMap
-      ? colormap === 'gray'
-        ? packRgba(245, 158, 11, Math.round(0.55 * 255))
-        : packRgba(15, 23, 42, Math.round(0.82 * 255))
-      : packRgba(245, 158, 11, Math.round(0.55 * 255));
+      ? packRgba(bgR, bgG, bgB, Math.round(0.14 * 255))
+      : packRgba(59, 130, 246, Math.round(0.22 * 255));
     const ndFill = isColorMap
       ? packRgba(15, 23, 42, Math.round(0.80 * 255))
       : packRgba(100, 116, 139, Math.round(0.50 * 255));
@@ -436,17 +484,53 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     const u32 = new Uint32Array(imgData.data.buffer);
 
     const hasPath2D = typeof Path2D !== 'undefined';
-    const fgContour = isColorMap && hasPath2D ? new Path2D() : null;
+    const fgContour = hasPath2D ? new Path2D() : null;
+    const bgContour = hasPath2D ? new Path2D() : null;
+    const bgHatch = hasPath2D ? new Path2D() : null;
     const nanHatch = hasPath2D ? new Path2D() : null;
-    const exHatch = isColorMap && colormap !== 'gray' && hasPath2D ? new Path2D() : null;
     let hasNanSegments = false;
-    let hasExSegments = false;
     let hasFgSegments = false;
+    let hasBgSegments = false;
+    let hasBgHatch = false;
 
     const shiftMap = maps?.shift ?? null;
     const step = geom.cellStep;
+    const halfStep = step * 0.5;
     const ox = geom.interiorLeft;
     const oy = geom.interiorTop;
+
+    const addContourEdges = (
+      path: Path2D,
+      targetCode: number,
+      i: number,
+      j: number,
+      mapRow: number,
+      x0: number,
+      y0: number,
+    ): boolean => {
+      let added = false;
+      if (i === 0 || regions[mapRow + i - 1] !== targetCode) {
+        path.moveTo(x0, y0);
+        path.lineTo(x0, y0 + step);
+        added = true;
+      }
+      if (i === cols - 1 || regions[mapRow + i + 1] !== targetCode) {
+        path.moveTo(x0 + step, y0);
+        path.lineTo(x0 + step, y0 + step);
+        added = true;
+      }
+      if (j === 0 || regions[(j - 1) * geom.N + i] !== targetCode) {
+        path.moveTo(x0, y0);
+        path.lineTo(x0 + step, y0);
+        added = true;
+      }
+      if (j === rows - 1 || regions[(j + 1) * geom.N + i] !== targetCode) {
+        path.moveTo(x0, y0 + step);
+        path.lineTo(x0 + step, y0 + step);
+        added = true;
+      }
+      return added;
+    };
 
     for (let j = 0; j < rows; j++) {
       const mapRow = j * geom.N;
@@ -457,42 +541,29 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         const code = regions[idx]!;
         if (code === RegionCode.Foreground) {
           u32[dstRow + i] = fgFill;
-          if (fgContour) {
-            const x0 = ox + i * step;
-            if (i === 0 || regions[mapRow + i - 1] !== RegionCode.Foreground) {
-              fgContour.moveTo(x0, y0);
-              fgContour.lineTo(x0, y0 + step);
-              hasFgSegments = true;
-            }
-            if (i === cols - 1 || regions[mapRow + i + 1] !== RegionCode.Foreground) {
-              fgContour.moveTo(x0 + step, y0);
-              fgContour.lineTo(x0 + step, y0 + step);
-              hasFgSegments = true;
-            }
-            if (j === 0 || regions[(j - 1) * geom.N + i] !== RegionCode.Foreground) {
-              fgContour.moveTo(x0, y0);
-              fgContour.lineTo(x0 + step, y0);
-              hasFgSegments = true;
-            }
-            if (j === rows - 1 || regions[(j + 1) * geom.N + i] !== RegionCode.Foreground) {
-              fgContour.moveTo(x0, y0 + step);
-              fgContour.lineTo(x0 + step, y0 + step);
-              hasFgSegments = true;
-            }
+          if (fgContour && addContourEdges(fgContour, RegionCode.Foreground, i, j, mapRow, ox + i * step, y0)) {
+            hasFgSegments = true;
           }
         } else if (code === RegionCode.Background) {
           u32[dstRow + i] = bgFill;
-        } else if (code === RegionCode.Excluded) {
-          u32[dstRow + i] = exFill;
-          if (exHatch) {
-            const x0 = ox + i * step;
-            exHatch.moveTo(x0, y0);
-            exHatch.lineTo(x0 + step, y0 + step);
-            hasExSegments = true;
+          const x0 = ox + i * step;
+          if (bgContour && addContourEdges(bgContour, RegionCode.Background, i, j, mapRow, x0, y0)) {
+            hasBgSegments = true;
           }
-        } else {
+          if (bgHatch) {
+            // Seamless 45-deg backslash stripes (opposite slope from NaN '/' hatches)
+            bgHatch.moveTo(x0, y0);
+            bgHatch.lineTo(x0 + step, y0 + step);
+            bgHatch.moveTo(x0 + halfStep, y0);
+            bgHatch.lineTo(x0 + step, y0 + halfStep);
+            bgHatch.moveTo(x0, y0 + halfStep);
+            bgHatch.lineTo(x0 + halfStep, y0 + step);
+            hasBgHatch = true;
+          }
+        } else if (code === RegionCode.NoData) {
           u32[dstRow + i] = ndFill;
         }
+        // RegionCode.Unselected stays 0 (transparent)
 
         if (nanHatch && (code === RegionCode.NoData || (shiftMap && !Number.isFinite(shiftMap[idx]!)))) {
           const x0 = ox + i * step;
@@ -509,8 +580,9 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       cols,
       rows,
       fgContour: hasFgSegments ? fgContour : null,
+      bgContour: hasBgSegments ? bgContour : null,
+      bgHatch: hasBgHatch ? bgHatch : null,
       nanHatch: hasNanSegments ? nanHatch : null,
-      exHatch: hasExSegments ? exHatch : null,
     };
     scheduleRender();
   }, [showRegions, geom, regions, maps, colormap, activeParamMap, dismissBf, scheduleRender]);
@@ -520,14 +592,14 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     const mw = maskWidth;
     const mh = maskHeight;
     const total = mw * mh;
-    if (!showMask || (!foregroundMask && !excludeMask) || mw <= 0 || mh <= 0) {
+    if (!showMask || (!foregroundMask && !backgroundMask) || mw <= 0 || mh <= 0) {
       maskCanvasRef.current = null;
       scheduleRender();
       return;
     }
     if (
       (foregroundMask && foregroundMask.length !== total) ||
-      (excludeMask && excludeMask.length !== total)
+      (backgroundMask && backgroundMask.length !== total)
     ) {
       maskCanvasRef.current = null;
       scheduleRender();
@@ -545,25 +617,23 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     const isColorMap = activeParamMap !== null || dismissBf;
     const overlay = getColormapOverlayStyle(colormap);
     const [fgR, fgG, fgB] = isColorMap ? overlay.fgRgb : [34, 197, 94];
+    const [bgR, bgG, bgB] = isColorMap ? overlay.bgRgb : [59, 130, 246];
 
     const fgPacked = packRgba(fgR, fgG, fgB, 115);
-    const exPacked =
-      isColorMap && colormap !== 'gray'
-        ? packRgba(15, 23, 42, 175)
-        : packRgba(245, 158, 11, 135);
+    const bgPacked = packRgba(bgR, bgG, bgB, 115);
 
-    if (excludeMask && foregroundMask) {
+    if (backgroundMask && foregroundMask) {
       for (let i = 0; i < total; i++) {
-        if (excludeMask[i] === 1) u32[i] = exPacked;
-        else if (foregroundMask[i] === 1) u32[i] = fgPacked;
+        if (foregroundMask[i] === 1) u32[i] = fgPacked;
+        else if (backgroundMask[i] === 1) u32[i] = bgPacked;
       }
     } else if (foregroundMask) {
       for (let i = 0; i < total; i++) {
         if (foregroundMask[i] === 1) u32[i] = fgPacked;
       }
-    } else if (excludeMask) {
+    } else if (backgroundMask) {
       for (let i = 0; i < total; i++) {
-        if (excludeMask[i] === 1) u32[i] = exPacked;
+        if (backgroundMask[i] === 1) u32[i] = bgPacked;
       }
     }
     ctx.putImageData(imgData, 0, 0);
@@ -572,7 +642,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   }, [
     showMask,
     foregroundMask,
-    excludeMask,
+    backgroundMask,
     maskWidth,
     maskHeight,
     activeParamMap,
@@ -590,7 +660,9 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     if (!el) return;
     const { scale } = viewRef.current;
     const cursorImg = cursorImgRef.current;
-    let text = `Zoom: ${Math.round(scale * 100)}%`;
+    const zoomPct = scale * 100;
+    const zoomStr = zoomPct < 10 ? zoomPct.toFixed(1) : String(Math.round(zoomPct));
+    let text = `Zoom: ${zoomStr}%`;
     if (cursorImg && hasContentRef.current) {
       if (!dismissBf) {
         text += ` | px: (${Math.floor(cursorImg.x)}, ${Math.floor(cursorImg.y)})`;
@@ -620,12 +692,28 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     updateStatusBar();
   }, [updateStatusBar]);
 
-  const cropX = dismissBf && geom ? geom.measuredLeft : cropToScan && geom ? geom.cropRect.x : 0;
-  const cropY = dismissBf && geom ? geom.measuredTop : cropToScan && geom ? geom.cropRect.y : 0;
-  const cropW =
-    dismissBf && geom ? geom.measuredWidth : cropToScan && geom ? geom.cropRect.width : width;
-  const cropH =
-    dismissBf && geom ? geom.measuredHeight : cropToScan && geom ? geom.cropRect.height : height;
+  let cropX = 0;
+  let cropY = 0;
+  let cropW = width;
+  let cropH = height;
+  if (geom) {
+    if (dismissBf || cropToScan) {
+      cropX = geom.measuredLeft;
+      cropY = geom.measuredTop;
+      cropW = geom.measuredWidth;
+      cropH = geom.measuredHeight;
+    } else {
+      // Uncropped view fits the full union of the BF image and the real-scale Brillouin scan area
+      const minX = Math.min(0, geom.measuredLeft);
+      const minY = Math.min(0, geom.measuredTop);
+      const maxX = Math.max(width, geom.measuredLeft + geom.measuredWidth);
+      const maxY = Math.max(height, geom.measuredTop + geom.measuredHeight);
+      cropX = minX;
+      cropY = minY;
+      cropW = maxX - minX;
+      cropH = maxY - minY;
+    }
+  }
 
   const fitView = useCallback(() => {
     const wrap = wrapRef.current;
@@ -635,6 +723,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     const ch = wrap.clientHeight || 520;
 
     const s = Math.min((cw - 16) / cropW, (ch - 16) / cropH);
+    fitScaleRef.current = s;
     viewRef.current = {
       scale: s,
       offsetX: (cw - cropW * s) / 2 - cropX * s,
@@ -659,8 +748,15 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       if (e.code === 'Space') {
         e.preventDefault();
         setSpaceHeld(true);
-      } else if (e.key === 'Escape' && draftPolygon.length > 0) {
-        setDraftPolygon([]);
+      } else if (e.key === 'Escape') {
+        if (draftPolygon.length > 0) {
+          setDraftPolygon([]);
+        }
+        if (draftMarqueeRef.current || draftStrokeRef.current) {
+          draftMarqueeRef.current = null;
+          draftStrokeRef.current = null;
+          scheduleRender();
+        }
       } else if (e.key === 'Enter' && draftPolygon.length >= 3) {
         onCommitPolygon(draftPolygon, activeDrawRef.current.value, activeDrawRef.current.target);
         setDraftPolygon([]);
@@ -680,7 +776,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [isModalOpen, draftPolygon, onCommitPolygon]);
+  }, [isModalOpen, draftPolygon, onCommitPolygon, scheduleRender]);
 
   const screenToImage = (clientX: number, clientY: number): Point => {
     const canvas = canvasRef.current;
@@ -732,7 +828,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     if (!dismissBf) {
       if (cropToScan && geom) {
         ctx.beginPath();
-        ctx.rect(geom.cropRect.x, geom.cropRect.y, geom.cropRect.width, geom.cropRect.height);
+        ctx.rect(geom.measuredLeft, geom.measuredTop, geom.measuredWidth, geom.measuredHeight);
         ctx.clip();
       }
 
@@ -742,9 +838,14 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       }
     }
 
-    // Blit cached parameter-map bitmap in a single GPU draw call
+    // Blit cached parameter-map bitmap in a single GPU draw call (with optional alpha blending over BF)
     const paramCache = paramMapCanvasRef.current;
-    if (paramCache && geom) {
+    const effectiveMapAlpha = dismissBf ? 1 : Math.max(0, Math.min(1, mapOpacity));
+    if (paramCache && geom && effectiveMapAlpha > 0) {
+      ctx.save();
+      if (effectiveMapAlpha < 1) {
+        ctx.globalAlpha = effectiveMapAlpha;
+      }
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(
         paramCache.canvas,
@@ -753,6 +854,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         paramCache.cols * geom.cellStep,
         paramCache.rows * geom.cellStep,
       );
+      ctx.restore();
     }
 
     // Blit cached mask overlay bitmap
@@ -760,7 +862,22 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       ctx.save();
       ctx.globalAlpha = regionOpacity;
       ctx.imageSmoothingEnabled = scale < 2;
-      ctx.drawImage(maskCanvasRef.current, 0, 0);
+      if (maskAlignedToScan && geom) {
+        const mc = maskCanvasRef.current;
+        ctx.drawImage(
+          mc,
+          1,
+          1,
+          Math.max(1, mc.width - 2),
+          Math.max(1, mc.height - 2),
+          geom.interiorLeft,
+          geom.interiorTop,
+          geom.interiorSize,
+          geom.interiorSize,
+        );
+      } else {
+        ctx.drawImage(maskCanvasRef.current, 0, 0);
+      }
       ctx.restore();
     }
 
@@ -784,6 +901,16 @@ export const BFViewer: React.FC<BFViewerProps> = ({
           regionCache.cols * geom.cellStep,
           regionCache.rows * geom.cellStep,
         );
+        ctx.restore();
+      }
+
+      // 1b) Subtle seamless diagonal hatch on Background cells (texture contrast independent of hue)
+      if (op > 0 && screenCellPx >= 5 && regionCache.bgHatch) {
+        const [bgR, bgG, bgB] = isColorMap ? mapOverlay.bgRgb : [59, 130, 246];
+        ctx.save();
+        ctx.strokeStyle = `rgba(${bgR}, ${bgG}, ${bgB}, ${(0.46 * op).toFixed(3)})`;
+        ctx.lineWidth = Math.max(1.0 / scale, 0.55);
+        ctx.stroke(regionCache.bgHatch);
         ctx.restore();
       }
 
@@ -830,18 +957,11 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         }
       }
 
-      // 3) Cached excluded & NaN hatches (only when cells are large enough to resolve diagonals)
-      if (screenCellPx >= 4) {
-        if (regionCache.exHatch) {
-          ctx.strokeStyle = 'rgba(248, 250, 252, 0.85)';
-          ctx.lineWidth = Math.max(1 / scale, 0.5);
-          ctx.stroke(regionCache.exHatch);
-        }
-        if (regionCache.nanHatch) {
-          ctx.strokeStyle = 'rgba(226, 232, 240, 0.65)';
-          ctx.lineWidth = Math.max(0.75 / scale, 0.45);
-          ctx.stroke(regionCache.nanHatch);
-        }
+      // 3) Cached NaN hatches (only when cells are large enough to resolve diagonals)
+      if (screenCellPx >= 4 && regionCache.nanHatch) {
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.65)';
+        ctx.lineWidth = Math.max(0.75 / scale, 0.45);
+        ctx.stroke(regionCache.nanHatch);
       }
 
       // 4) Viewport-culled cell centres (only when cells >= 5 screen px)
@@ -876,20 +996,38 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         ctx.fill();
       }
 
-      // 5) Crisp haloed Foreground outer contour (2 cached Path2D strokes)
-      if (regionCache.fgContour) {
-        ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
-        ctx.lineWidth = Math.max(3.8 / scale, 2.0);
-        ctx.stroke(regionCache.fgContour);
-        ctx.strokeStyle = mapOverlay.fgHex;
-        ctx.lineWidth = Math.max(2.0 / scale, 1.0);
-        ctx.stroke(regionCache.fgContour);
+      // 5) Crisp haloed Background & Foreground outer contours (stay bright even at low fill opacity; hidden at 0%)
+      if (op > 0) {
+        const fgStrokeHex = isColorMap ? mapOverlay.fgHex : '#22c55e';
+        const bgStrokeHex = isColorMap ? mapOverlay.bgHex : '#3b82f6';
+        if (regionCache.bgContour) {
+          ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+          ctx.lineWidth = Math.max(3.6 / scale, 1.9);
+          ctx.stroke(regionCache.bgContour);
+          ctx.strokeStyle = bgStrokeHex;
+          ctx.lineWidth = Math.max(1.9 / scale, 1.0);
+          ctx.stroke(regionCache.bgContour);
+        }
+        if (regionCache.fgContour) {
+          ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+          ctx.lineWidth = Math.max(3.8 / scale, 2.0);
+          ctx.stroke(regionCache.fgContour);
+          ctx.strokeStyle = fgStrokeHex;
+          ctx.lineWidth = Math.max(2.0 / scale, 1.0);
+          ctx.stroke(regionCache.fgContour);
+        }
       }
     }
 
-    // Yellow frame outline (when not cropping inside it and BF image is shown)
-    if (frame && !cropToScan && !dismissBf) {
-      ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)';
+    // Scan frame outline (solid yellow if detected; dashed amber if estimated without yellow ROI until dismissed)
+    if (frame && !dismissBf && (roiNotFound ? !dismissedRoiWarning : !cropToScan)) {
+      ctx.save();
+      if (roiNotFound) {
+        ctx.setLineDash([Math.max(6 / scale, 3), Math.max(4 / scale, 2)]);
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.9)';
+      } else {
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)';
+      }
       ctx.lineWidth = Math.max(1.5 / scale, 1);
       ctx.strokeRect(
         frame.left + 0.5,
@@ -897,21 +1035,42 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         frame.right - frame.left,
         frame.bottom - frame.top,
       );
+      ctx.restore();
+    }
+
+    // When a Brillouin map extends beyond the BF camera FOV, show a subtle dashed outline of the BF image footprint
+    // (hidden once the "Scan ROI not found" warning is dismissed)
+    if (
+      !dismissBf &&
+      !(roiNotFound && dismissedRoiWarning) &&
+      activeParamMap !== null &&
+      frame &&
+      width > 0 &&
+      height > 0 &&
+      isFrameOutsideImage(frame, width, height)
+    ) {
+      ctx.save();
+      ctx.setLineDash([Math.max(5 / scale, 2), Math.max(4 / scale, 2)]);
+      ctx.strokeStyle = 'rgba(248, 250, 252, 0.72)';
+      ctx.lineWidth = Math.max(1.4 / scale, 1);
+      ctx.strokeRect(0.5, 0.5, width - 1, height - 1);
+      ctx.restore();
     }
 
     // Live stroke / lasso draft preview
     if (draftStroke && draftStroke.length > 0) {
       const isColorMap = activeParamMap !== null || dismissBf;
       const [fgR, fgG, fgB] = mapOverlay.fgRgb;
+      const [bgR, bgG, bgB] = mapOverlay.bgRgb;
       const strokeColor =
         activeDrawValue === 0
           ? isColorMap
             ? 'rgba(255, 255, 255, 0.9)'
             : 'rgba(239, 68, 68, 0.85)'
-          : activeDrawTarget === 'excluded'
-            ? isColorMap && colormap !== 'gray'
-              ? 'rgba(15, 23, 42, 0.85)'
-              : 'rgba(245, 158, 11, 0.85)'
+          : activeDrawTarget === 'background'
+            ? isColorMap
+              ? `rgba(${bgR}, ${bgG}, ${bgB}, 0.95)`
+              : 'rgba(59, 130, 246, 0.85)'
             : isColorMap
               ? `rgba(${fgR}, ${fgG}, ${fgB}, 0.95)`
               : 'rgba(34, 197, 94, 0.85)';
@@ -930,16 +1089,58 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         ctx.fillStyle =
           activeDrawValue === 0
             ? 'rgba(255, 255, 255, 0.22)'
-            : activeDrawTarget === 'excluded'
-              ? isColorMap && colormap !== 'gray'
-                ? 'rgba(15, 23, 42, 0.45)'
-                : 'rgba(245, 158, 11, 0.25)'
+            : activeDrawTarget === 'background'
+              ? isColorMap
+                ? `rgba(${bgR}, ${bgG}, ${bgB}, 0.26)`
+                : 'rgba(59, 130, 246, 0.25)'
               : isColorMap
                 ? `rgba(${fgR}, ${fgG}, ${fgB}, 0.28)`
                 : 'rgba(34, 197, 94, 0.25)';
         ctx.fill();
       }
       ctx.stroke();
+    }
+
+    // Live marquee rectangle draft preview
+    const draftMarquee = draftMarqueeRef.current;
+    if (draftMarquee) {
+      const isColorMap = activeParamMap !== null || dismissBf;
+      const [fgR, fgG, fgB] = mapOverlay.fgRgb;
+      const [bgR, bgG, bgB] = mapOverlay.bgRgb;
+      const rx = Math.min(draftMarquee.start.x, draftMarquee.end.x);
+      const ry = Math.min(draftMarquee.start.y, draftMarquee.end.y);
+      const rw = Math.abs(draftMarquee.end.x - draftMarquee.start.x);
+      const rh = Math.abs(draftMarquee.end.y - draftMarquee.start.y);
+
+      ctx.fillStyle =
+        activeDrawValue === 0
+          ? 'rgba(255, 255, 255, 0.20)'
+          : activeDrawTarget === 'background'
+            ? isColorMap
+              ? `rgba(${bgR}, ${bgG}, ${bgB}, 0.24)`
+              : 'rgba(59, 130, 246, 0.24)'
+            : isColorMap
+              ? `rgba(${fgR}, ${fgG}, ${fgB}, 0.26)`
+              : 'rgba(34, 197, 94, 0.24)';
+      ctx.fillRect(rx, ry, rw, rh);
+
+      ctx.save();
+      ctx.setLineDash([Math.max(5 / scale, 2), Math.max(3 / scale, 1.5)]);
+      ctx.strokeStyle =
+        activeDrawValue === 0
+          ? isColorMap
+            ? '#ffffff'
+            : '#ef4444'
+          : activeDrawTarget === 'background'
+            ? isColorMap
+              ? mapOverlay.bgHex
+              : '#3b82f6'
+            : isColorMap
+              ? mapOverlay.fgHex
+              : '#22c55e';
+      ctx.lineWidth = Math.max(1.8 / scale, 1);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.restore();
     }
 
     // Live polygon draft preview
@@ -951,10 +1152,10 @@ export const BFViewer: React.FC<BFViewerProps> = ({
           ? isColorMap
             ? '#ffffff'
             : '#ef4444'
-          : activeDrawTarget === 'excluded'
-            ? isColorMap && colormap !== 'gray'
-              ? '#e2e8f0'
-              : '#f59e0b'
+          : activeDrawTarget === 'background'
+            ? isColorMap
+              ? mapOverlay.bgHex
+              : '#3b82f6'
             : isColorMap
               ? mapOverlay.fgHex
               : '#22c55e';
@@ -970,8 +1171,8 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         ctx.fillStyle =
           activeDrawValue === 0
             ? 'rgba(239, 68, 68, 0.16)'
-            : activeDrawTarget === 'excluded'
-              ? 'rgba(245, 158, 11, 0.18)'
+            : activeDrawTarget === 'background'
+              ? 'rgba(59, 130, 246, 0.18)'
               : 'rgba(34, 197, 94, 0.18)';
         ctx.fill();
       } else if (cursorImg) {
@@ -1013,10 +1214,10 @@ export const BFViewer: React.FC<BFViewerProps> = ({
           ? isColorMap
             ? '#ffffff'
             : '#f87171'
-          : maskTarget === 'excluded'
-            ? isColorMap && colormap !== 'gray'
-              ? '#e2e8f0'
-              : '#fbbf24'
+          : maskTarget === 'background'
+            ? isColorMap
+              ? mapOverlay.bgHex
+              : '#60a5fa'
             : isColorMap
               ? mapOverlay.fgHex
               : '#4ade80';
@@ -1031,6 +1232,11 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     frame,
     geom,
     regions,
+    width,
+    height,
+    maskAlignedToScan,
+    roiNotFound,
+    dismissedRoiWarning,
     cropToScan,
     dismissBf,
     showMask,
@@ -1045,6 +1251,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     activeParamMap,
     colormap,
     regionOpacity,
+    mapOpacity,
   ]);
 
   renderNowRef.current = renderNow;
@@ -1067,7 +1274,8 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       const sy = e.clientY - rect.top;
       const { scale: curScale, offsetX: curOx, offsetY: curOy } = viewRef.current;
       const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-      const nextScale = Math.max(0.1, Math.min(40, curScale * factor));
+      const minScale = Math.min(0.1, Math.max(1e-4, fitScaleRef.current * 0.2));
+      const nextScale = Math.max(minScale, Math.min(40, curScale * factor));
       const ratio = nextScale / curScale;
       viewRef.current = {
         scale: nextScale,
@@ -1085,7 +1293,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!hasContentRef.current) return;
-    const isPan = e.button === 1 || spaceHeld || tool === 'pan';
+    const isPan = e.button === 1 || spaceHeld;
     if (isPan) {
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -1102,9 +1310,18 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     const target: MaskTarget = maskTarget;
     activeDrawRef.current = { value, target, tool };
 
+    if (tool === 'bucket') {
+      onBucketFill(target);
+      return;
+    }
+
     if (tool === 'brush' || tool === 'eraser' || tool === 'lasso') {
       e.currentTarget.setPointerCapture(e.pointerId);
       draftStrokeRef.current = [pt];
+      scheduleRender();
+    } else if (tool === 'marquee') {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      draftMarqueeRef.current = { start: pt, end: pt };
       scheduleRender();
     } else if (tool === 'polygon') {
       if (draftPolygon.length === 0 && performance.now() - lastPolygonCloseMsRef.current < 350) {
@@ -1135,6 +1352,13 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       return;
     }
 
+    const marquee = draftMarqueeRef.current;
+    if (marquee) {
+      marquee.end = pt;
+      scheduleRender();
+      return;
+    }
+
     const stroke = draftStrokeRef.current;
     if (stroke) {
       const last = stroke[stroke.length - 1];
@@ -1160,6 +1384,30 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       return;
     }
 
+    const marquee = draftMarqueeRef.current;
+    if (marquee) {
+      draftMarqueeRef.current = null;
+      const { value, target } = activeDrawRef.current;
+      const x0 = Math.min(marquee.start.x, marquee.end.x);
+      const x1 = Math.max(marquee.start.x, marquee.end.x);
+      const y0 = Math.min(marquee.start.y, marquee.end.y);
+      const y1 = Math.max(marquee.start.y, marquee.end.y);
+      if (x1 - x0 >= 0.5 && y1 - y0 >= 0.5) {
+        onCommitPolygon(
+          [
+            { x: x0, y: y0 },
+            { x: x1, y: y0 },
+            { x: x1, y: y1 },
+            { x: x0, y: y1 },
+          ],
+          value,
+          target,
+        );
+      }
+      scheduleRender();
+      return;
+    }
+
     const stroke = draftStrokeRef.current;
     if (stroke) {
       draftStrokeRef.current = null;
@@ -1181,6 +1429,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       setIsPanning(false);
     }
     draftStrokeRef.current = null;
+    draftMarqueeRef.current = null;
     scheduleRender();
   };
 
@@ -1193,11 +1442,15 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   };
 
   const cursorStyle =
-    isPanning || spaceHeld || tool === 'pan'
+    isPanning || spaceHeld
       ? 'grab'
-      : tool === 'polygon' || tool === 'lasso'
-        ? 'crosshair'
-        : 'none';
+      : tool === 'bucket'
+        ? maskTarget === 'background'
+          ? BUCKET_CURSOR_BG
+          : BUCKET_CURSOR_FG
+        : tool === 'polygon' || tool === 'lasso' || tool === 'marquee'
+          ? 'crosshair'
+          : 'none';
 
   const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -1336,52 +1589,122 @@ export const BFViewer: React.FC<BFViewerProps> = ({
             }}
             onDoubleClick={handleDoubleClick}
           />
-          {hasSliceContent && activeParamMap && (
-            <div className="viewer-map-banner">
-              {dismissBf ? (
-                <>
-                  <span className="muted" style={{ fontSize: 10, textTransform: 'uppercase' }}>
-                    Map-only
-                  </span>
-                  {(
-                    [
-                      ['shift', 'Shift'],
-                      ['fwhm', 'FWHM'],
-                      ['amplitude', 'Amplitude'],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      className={`viewer-map-pill${activeParamMap === key ? ' active' : ''}`}
-                      onClick={() => onSelectParamMap(key)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </>
-              ) : (
-                <>
-                  <span>
-                    {activeParamMap === 'shift'
-                      ? 'Shift (GHz)'
-                      : activeParamMap === 'fwhm'
-                        ? 'FWHM (GHz)'
-                        : 'Amplitude (a.u.)'}
-                  </span>
-                  <button
-                    type="button"
-                    className="viewer-map-close"
-                    aria-label="Close parameter map view"
-                    title="Return to Brightfield image"
-                    onClick={onCloseParamMap}
+          {hasSliceContent &&
+            (activeParamMap || (!dismissBf && roiNotFound && !dismissedRoiWarning)) && (
+              <div className="viewer-top-right-stack">
+                {activeParamMap && (
+                  <div className="viewer-map-banner">
+                    {dismissBf ? (
+                      <>
+                        <span className="muted" style={{ fontSize: 10, textTransform: 'uppercase' }}>
+                          Map-only
+                        </span>
+                        {(
+                          [
+                            ['shift', 'Shift'],
+                            ['fwhm', 'FWHM'],
+                            ['amplitude', 'Amplitude'],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            className={`viewer-map-pill${activeParamMap === key ? ' active' : ''}`}
+                            onClick={() => onSelectParamMap(key)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </>
+                    ) : (
+                      <>
+                        <span>
+                          {activeParamMap === 'shift'
+                            ? 'Shift (GHz)'
+                            : activeParamMap === 'fwhm'
+                              ? 'FWHM (GHz)'
+                              : 'Amplitude (a.u.)'}
+                        </span>
+                        {onChangeMapOpacity && (
+                          <div
+                            className="viewer-map-alpha"
+                            title="Map opacity over brightfield image (drag, scroll wheel, or double-click to reset to 100%)"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onWheel={(e) => {
+                              e.stopPropagation();
+                              const step = e.deltaY < 0 ? 0.05 : -0.05;
+                              const next = Math.max(0, Math.min(1, Math.round((mapOpacity + step) * 20) / 20));
+                              onChangeMapOpacity(next);
+                            }}
+                            onDoubleClick={() => onChangeMapOpacity(1)}
+                          >
+                            <span className="viewer-map-alpha-sep" aria-hidden="true" />
+                            <input
+                              type="range"
+                              aria-label="Map opacity"
+                              className="viewer-map-alpha-slider"
+                              min={0}
+                              max={100}
+                              value={Math.round(mapOpacity * 100)}
+                              onChange={(e) => onChangeMapOpacity(Number(e.target.value) / 100)}
+                            />
+                            <span className="viewer-map-alpha-val mono">
+                              {Math.round(mapOpacity * 100)}%
+                            </span>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          className="viewer-map-close"
+                          aria-label="Close parameter map view"
+                          title="Return to Brightfield image"
+                          onClick={onCloseParamMap}
+                        >
+                          ×
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+                {!dismissBf && roiNotFound && !dismissedRoiWarning && (
+                  <div
+                    className="viewer-roi-warning"
+                    role="status"
+                    title={
+                      scalePxPerMm !== null && scalePxPerMm > 0
+                        ? `No yellow scan ROI found in brightfield image — scaled from physical map size and ${scalePxPerMm.toFixed(1)} px/mm calibration. Adjust in Image Setup if needed.`
+                        : 'No yellow scan ROI found in brightfield image — estimated from fit centre. Set px/mm or frame edges in Image Setup.'
+                    }
                   >
-                    ×
-                  </button>
-                </>
-              )}
-            </div>
-          )}
+                    <svg
+                      width="13"
+                      height="13"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M8 2.2 14.2 13.2H1.8L8 2.2Z" />
+                      <path d="M8 6.4v3.2" />
+                      <circle cx="8" cy="11.5" r="0.6" fill="currentColor" stroke="none" />
+                    </svg>
+                    <span>Scan ROI not found</span>
+                    <button
+                      type="button"
+                      className="viewer-roi-warning-close"
+                      aria-label="Dismiss Scan ROI warning"
+                      title="Dismiss warning"
+                      onClick={() => setDismissedRoiWarning(true)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           {!hasSliceContent && !isDragOver && !showLoadingOverlay && (
             <div className="viewer-empty">
               <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>
@@ -1452,7 +1775,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         <span>
           {draftPolygon.length > 0
             ? `Polygon: ${draftPolygon.length} pts (Click start point / Double-click / Enter to close, Esc to cancel)`
-            : 'Keys: ↑/↓ slice | B/L/P/E/H tools | [/] radius | M/R overlays'}
+            : 'Keys: ↑/↓ slice | L/P/S/G/B/E tools | [/] radius | M/R overlays'}
         </span>
       </div>
     </div>

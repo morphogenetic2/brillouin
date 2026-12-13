@@ -3,31 +3,31 @@ export const APP_VERSION = '1.0.0';
 export type ParameterKey = 'shift' | 'fwhm' | 'amplitude';
 
 export const RegionCode = {
-  Background: 0,
+  Unselected: 0,
   Foreground: 1,
-  Excluded: 2,
+  Background: 2,
   NoData: 3,
 } as const;
 
 export type RegionCodeValue = (typeof RegionCode)[keyof typeof RegionCode];
 
-export type RegionName = 'background' | 'foreground' | 'excluded' | 'nodata';
+export type RegionName = 'unselected' | 'foreground' | 'background' | 'nodata';
 
 export function regionCodeToName(code: RegionCodeValue): RegionName {
   switch (code) {
-    case RegionCode.Background:
-      return 'background';
+    case RegionCode.Unselected:
+      return 'unselected';
     case RegionCode.Foreground:
       return 'foreground';
-    case RegionCode.Excluded:
-      return 'excluded';
+    case RegionCode.Background:
+      return 'background';
     case RegionCode.NoData:
       return 'nodata';
   }
 }
 
 export type ObjectPolarity = 'dark' | 'bright';
-export type MaskTarget = 'foreground' | 'excluded';
+export type MaskTarget = 'foreground' | 'background';
 export type MaskDownsampleMode = 'coverage' | 'fiji-bilinear';
 export type ThresholdSource = 'brightfield' | ParameterKey;
 export type ColormapName = 'viridis' | 'cividis' | 'turbo' | 'gray';
@@ -45,8 +45,14 @@ export interface OpGridSpace {
 }
 
 export type MaskOp =
-  | { type: 'threshold'; threshold: number; object: ObjectPolarity }
-  | { type: 'mapThreshold'; param: ParameterKey; threshold: number; object: ObjectPolarity }
+  | { type: 'threshold'; threshold: number; object: ObjectPolarity; target?: MaskTarget }
+  | {
+      type: 'mapThreshold';
+      param: ParameterKey;
+      threshold: number;
+      object: ObjectPolarity;
+      target?: MaskTarget;
+    }
   | {
       type: 'stroke';
       points: Point[];
@@ -69,9 +75,10 @@ export type MaskOp =
       target?: MaskTarget;
       space?: OpGridSpace;
     }
-  | { type: 'invert' }
-  | { type: 'fillHoles' }
-  | { type: 'removeSmall'; minAreaUm2: number };
+  | { type: 'invert'; target?: MaskTarget }
+  | { type: 'fillHoles'; target?: MaskTarget }
+  | { type: 'fillUnselected'; target?: MaskTarget }
+  | { type: 'removeSmall'; minAreaUm2: number; target?: MaskTarget };
 
 export interface FrameRect {
   left: number;
@@ -134,7 +141,7 @@ export type SliceFlag =
   | 'scale-missing'
   | 'error';
 
-export type SliceStatus = 'background' | 'auto' | 'reviewed' | 'flagged';
+export type SliceStatus = 'unselected' | 'auto' | 'reviewed' | 'flagged';
 
 export interface RegionStats {
   n: number;
@@ -146,11 +153,10 @@ export interface RegionStats {
 export interface SliceStats {
   foreground: Record<ParameterKey, RegionStats>;
   background: Record<ParameterKey, RegionStats>;
-  excluded: Record<ParameterKey, RegionStats>;
   counts: {
     foreground: number;
     background: number;
-    excluded: number;
+    unselected: number;
     nodata: number;
   };
 }
@@ -168,9 +174,9 @@ export interface BoxPlotStats {
 }
 
 export interface SliceBoxPlots {
-  shift: { foreground: BoxPlotStats; background: BoxPlotStats; excluded: BoxPlotStats };
-  fwhm: { foreground: BoxPlotStats; background: BoxPlotStats; excluded: BoxPlotStats };
-  amplitude: { foreground: BoxPlotStats; background: BoxPlotStats; excluded: BoxPlotStats };
+  shift: { foreground: BoxPlotStats; background: BoxPlotStats };
+  fwhm: { foreground: BoxPlotStats; background: BoxPlotStats };
+  amplitude: { foreground: BoxPlotStats; background: BoxPlotStats };
 }
 
 export interface DecodedImage {
@@ -230,6 +236,7 @@ export interface SessionSliceEntry {
   settings: SliceSettings;
   frame?: FrameRect;
   manualPxPerMm?: number;
+  reviewed?: boolean;
 }
 
 export interface SessionFile {

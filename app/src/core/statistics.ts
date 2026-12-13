@@ -124,13 +124,20 @@ export function computeBoxPlotStats(values: readonly number[]): BoxPlotStats {
   return { n, min, q1, median, q3, max, whiskerLow, whiskerHigh, outliers };
 }
 
+function makeEmptyRegionResult(): { stats: RegionStats; finiteValues: number[] } {
+  return {
+    stats: { n: 0, nExcluded: 0, mean: Number.NaN, sd: Number.NaN },
+    finiteValues: [],
+  };
+}
+
 export function computeSliceStatsAndBoxPlots(
   maps: Record<ParameterKey, Float64Array>,
   regions: Uint8Array,
 ): { stats: SliceStats; boxPlots: SliceBoxPlots } {
   let fgCount = 0;
   let bgCount = 0;
-  let exCount = 0;
+  let unselectedCount = 0;
   let ndCount = 0;
 
   for (let i = 0; i < regions.length; i++) {
@@ -141,8 +148,8 @@ export function computeSliceStatsAndBoxPlots(
       case RegionCode.Background:
         bgCount++;
         break;
-      case RegionCode.Excluded:
-        exCount++;
+      case RegionCode.Unselected:
+        unselectedCount++;
         break;
       default:
         ndCount++;
@@ -150,17 +157,19 @@ export function computeSliceStatsAndBoxPlots(
     }
   }
 
-  const fgShift = computeRegionParamStats(maps.shift, regions, RegionCode.Foreground);
-  const fgFwhm = computeRegionParamStats(maps.fwhm, regions, RegionCode.Foreground);
-  const fgAmp = computeRegionParamStats(maps.amplitude, regions, RegionCode.Foreground);
+  const fgShift =
+    fgCount > 0 ? computeRegionParamStats(maps.shift, regions, RegionCode.Foreground) : makeEmptyRegionResult();
+  const fgFwhm =
+    fgCount > 0 ? computeRegionParamStats(maps.fwhm, regions, RegionCode.Foreground) : makeEmptyRegionResult();
+  const fgAmp =
+    fgCount > 0 ? computeRegionParamStats(maps.amplitude, regions, RegionCode.Foreground) : makeEmptyRegionResult();
 
-  const bgShift = computeRegionParamStats(maps.shift, regions, RegionCode.Background);
-  const bgFwhm = computeRegionParamStats(maps.fwhm, regions, RegionCode.Background);
-  const bgAmp = computeRegionParamStats(maps.amplitude, regions, RegionCode.Background);
-
-  const exShift = computeRegionParamStats(maps.shift, regions, RegionCode.Excluded);
-  const exFwhm = computeRegionParamStats(maps.fwhm, regions, RegionCode.Excluded);
-  const exAmp = computeRegionParamStats(maps.amplitude, regions, RegionCode.Excluded);
+  const bgShift =
+    bgCount > 0 ? computeRegionParamStats(maps.shift, regions, RegionCode.Background) : makeEmptyRegionResult();
+  const bgFwhm =
+    bgCount > 0 ? computeRegionParamStats(maps.fwhm, regions, RegionCode.Background) : makeEmptyRegionResult();
+  const bgAmp =
+    bgCount > 0 ? computeRegionParamStats(maps.amplitude, regions, RegionCode.Background) : makeEmptyRegionResult();
 
   return {
     stats: {
@@ -174,15 +183,10 @@ export function computeSliceStatsAndBoxPlots(
         fwhm: bgFwhm.stats,
         amplitude: bgAmp.stats,
       },
-      excluded: {
-        shift: exShift.stats,
-        fwhm: exFwhm.stats,
-        amplitude: exAmp.stats,
-      },
       counts: {
         foreground: fgCount,
         background: bgCount,
-        excluded: exCount,
+        unselected: unselectedCount,
         nodata: ndCount,
       },
     },
@@ -190,17 +194,14 @@ export function computeSliceStatsAndBoxPlots(
       shift: {
         foreground: computeBoxPlotStats(fgShift.finiteValues),
         background: computeBoxPlotStats(bgShift.finiteValues),
-        excluded: computeBoxPlotStats(exShift.finiteValues),
       },
       fwhm: {
         foreground: computeBoxPlotStats(fgFwhm.finiteValues),
         background: computeBoxPlotStats(bgFwhm.finiteValues),
-        excluded: computeBoxPlotStats(exFwhm.finiteValues),
       },
       amplitude: {
         foreground: computeBoxPlotStats(fgAmp.finiteValues),
         background: computeBoxPlotStats(bgAmp.finiteValues),
-        excluded: computeBoxPlotStats(exAmp.finiteValues),
       },
     },
   };
@@ -237,17 +238,15 @@ export function computeSliceFlags(input: FlagInputs): SliceFlag[] {
     flags.push('scale-mismatch');
   }
 
-  if (input.stats) {
+  if (input.stats && !input.isAllBackgroundMode) {
     const fgN = input.stats.foreground.shift.n;
     const bgN = input.stats.background.shift.n;
 
-    const fgEmpty = !input.isAllBackgroundMode && fgN === 0;
-    const bgEmpty = bgN === 0;
-    if (fgEmpty || bgEmpty) {
+    if (fgN === 0 || bgN === 0) {
       flags.push('empty-region');
     }
 
-    const fgLow = !input.isAllBackgroundMode && fgN >= 1 && fgN <= 4;
+    const fgLow = fgN >= 1 && fgN <= 4;
     const bgLow = bgN >= 1 && bgN <= 4;
     if (fgLow || bgLow) {
       flags.push('low-n');

@@ -12,6 +12,7 @@ import {
   buildMapOnlySpace,
   detectYellowFrame,
   isDarkBrightfieldImage,
+  isFrameOutsideImage,
   validateFrameCentre,
 } from '../core/geometry';
 import {
@@ -22,7 +23,7 @@ import {
 } from '../core/maskOps';
 import { parseFitParamsCsv, parseMapCsv, parseScanTableCsv } from '../core/parsers';
 import { computeSliceStatsAndBoxPlots } from '../core/statistics';
-import type { GridGeometry, ThresholdSource } from '../core/types';
+import { RegionCode, type GridGeometry, type ThresholdSource } from '../core/types';
 import type { WorkerRequest, WorkerResponse } from './protocol';
 
 interface CachedSlice {
@@ -58,6 +59,25 @@ function padMapToSquare(
     }
   }
   return out;
+}
+
+const EMPTY_GRAY = new Uint8Array(0);
+
+function buildUnselectedRegions(geom: GridGeometry): Uint8Array {
+  const { N, nx, ny } = geom;
+  const regions = new Uint8Array(N * N);
+  if (nx === N && ny === N) {
+    return regions; // Already filled with 0 = RegionCode.Unselected
+  }
+  for (let j = 0; j < N; j++) {
+    const rowOff = j * N;
+    if (j >= ny) {
+      regions.fill(RegionCode.NoData, rowOff, rowOff + N);
+    } else if (nx < N) {
+      regions.fill(RegionCode.NoData, rowOff + nx, rowOff + N);
+    }
+  }
+  return regions;
 }
 
 const cache = new Map<string, CachedSlice>();
@@ -329,32 +349,34 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
           throw new Error(`Slice "${req.sliceId}" is not loaded in worker`);
         }
 
-        const mapOnlySpace = req.mapOnly ? buildMapOnlySpace(cached.N) : null;
-        const maskWidth = mapOnlySpace ? mapOnlySpace.width : cached.width;
-        const maskHeight = mapOnlySpace ? mapOnlySpace.height : cached.height;
-        const grayForReplay = mapOnlySpace
-          ? new Uint8Array(maskWidth * maskHeight)
-          : cached.inpaintedGray;
+        const useScanMaskSpace = Boolean(
+          !req.mapOnly && req.frame && isFrameOutsideImage(req.frame, cached.width, cached.height),
+        );
+        const compactSpace = req.mapOnly || useScanMaskSpace ? buildMapOnlySpace(cached.N) : null;
+        const maskWidth = compactSpace ? compactSpace.width : cached.width;
+        const maskHeight = compactSpace ? compactSpace.height : cached.height;
         const effectivePxPerMm =
-          mapOnlySpace && cached.stepMm > 0 ? mapOnlySpace.cellPx / cached.stepMm : req.pxPerMm;
+          compactSpace && cached.stepMm > 0 ? compactSpace.cellPx / cached.stepMm : req.pxPerMm;
 
         const bfGeom =
-          req.frame && cached.hasUsableBf
+          req.frame && (cached.hasUsableBf || !req.mapOnly)
             ? buildGridGeometry(req.frame, cached.N, cached.nx, cached.ny, cached.width, cached.height)
             : null;
 
-        const geom = mapOnlySpace
+        const maskGeom = compactSpace
           ? buildGridGeometry(
-              mapOnlySpace.frame,
+              compactSpace.frame,
               cached.N,
               cached.nx,
               cached.ny,
               maskWidth,
               maskHeight,
             )
-          : req.frame
-            ? buildGridGeometry(req.frame, cached.N, cached.nx, cached.ny, cached.width, cached.height)
-            : null;
+          : bfGeom;
+
+        // Viewer geometry stays in true physical BF pixel coordinates whenever BF is shown,
+        // even when an out-of-bounds scan uses compactSpace for full-map mask rasterization.
+        const geom = req.mapOnly ? maskGeom : bfGeom;
 
         const source: ThresholdSource = req.mapOnly
           ? req.histogramSource && req.histogramSource !== 'brightfield'
@@ -365,89 +387,117 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
           ? null
           : computeHistogramForSource(cached, geom, req.cropHistogram, source);
 
-        const replayed = replayMaskOps(
-          grayForReplay,
-          maskWidth,
-          maskHeight,
-          req.ops,
-          effectivePxPerMm,
-          geom
-            ? {
-                geom,
-                maps: {
-                  shift: cached.shiftMap,
-                  fwhm: cached.fwhmMap,
-                  amplitude: cached.amplitudeMap,
-                },
-                mapOnly: Boolean(mapOnlySpace),
-                bfFallback:
-                  mapOnlySpace && bfGeom
-                    ? {
-                        gray: cached.inpaintedGray,
-                        width: cached.width,
-                        height: cached.height,
-                        geom: bfGeom,
-                      }
-                    : null,
-              }
-            : null,
-        );
-
         let regions: Uint8Array | null = null;
         let stats = null;
         let boxPlots = null;
+        let foregroundMask: Uint8Array | undefined;
+        let backgroundMask: Uint8Array | undefined;
+        let hasBackgroundMask = false;
 
-        if (geom) {
-          if (req.settings.maskDownsampleMode === 'fiji-bilinear') {
-            const fgDown = computeBilinearDownsampledMask(
-              replayed.foregroundMask,
-              maskWidth,
-              maskHeight,
-              geom,
+        if (req.ops.length === 0) {
+          // Fast path for unselected slices: skip multi-MB mask allocation & coverage integration
+          if (geom) {
+            regions = buildUnselectedRegions(geom);
+            const computed = computeSliceStatsAndBoxPlots(
+              {
+                shift: cached.shiftMap,
+                fwhm: cached.fwhmMap,
+                amplitude: cached.amplitudeMap,
+              },
+              regions,
             );
-            const exDown = replayed.hasManualExclude
-              ? computeBilinearDownsampledMask(
-                  replayed.excludeMask,
-                  maskWidth,
-                  maskHeight,
-                  geom,
-                )
-              : null;
-            regions = classifyCellsBilinear(fgDown, geom, req.settings, exDown);
-          } else {
-            const fgCov = computeCellCoverage(
-              replayed.foregroundMask,
-              maskWidth,
-              maskHeight,
-              geom,
-            );
-            const exCov = replayed.hasManualExclude
-              ? computeCellCoverage(replayed.excludeMask, maskWidth, maskHeight, geom)
-              : null;
-            regions = classifyCells(fgCov, geom, req.settings, exCov);
+            stats = computed.stats;
+            boxPlots = computed.boxPlots;
           }
-          const computed = computeSliceStatsAndBoxPlots(
-            {
-              shift: cached.shiftMap,
-              fwhm: cached.fwhmMap,
-              amplitude: cached.amplitudeMap,
-            },
-            regions,
+          if (req.returnMasks) {
+            const total = maskWidth * maskHeight;
+            foregroundMask = new Uint8Array(total);
+            backgroundMask = new Uint8Array(total);
+          }
+        } else {
+          // In compact mask space replayMaskOps reads bfFallback.gray for BF thresholds, never `gray`
+          const grayForReplay = compactSpace ? EMPTY_GRAY : cached.inpaintedGray;
+          const replayed = replayMaskOps(
+            grayForReplay,
+            maskWidth,
+            maskHeight,
+            req.ops,
+            effectivePxPerMm,
+            maskGeom
+              ? {
+                  geom: maskGeom,
+                  maps: {
+                    shift: cached.shiftMap,
+                    fwhm: cached.fwhmMap,
+                    amplitude: cached.amplitudeMap,
+                  },
+                  mapOnly: Boolean(compactSpace),
+                  bfFallback:
+                    compactSpace && bfGeom
+                      ? {
+                          gray: cached.inpaintedGray,
+                          width: cached.width,
+                          height: cached.height,
+                          geom: bfGeom,
+                        }
+                      : null,
+                }
+              : null,
           );
-          stats = computed.stats;
-          boxPlots = computed.boxPlots;
+          hasBackgroundMask = replayed.hasBackgroundMask;
+
+          if (maskGeom) {
+            if (req.settings.maskDownsampleMode === 'fiji-bilinear') {
+              const fgDown = computeBilinearDownsampledMask(
+                replayed.foregroundMask,
+                maskWidth,
+                maskHeight,
+                maskGeom,
+              );
+              const bgDown = replayed.hasBackgroundMask
+                ? computeBilinearDownsampledMask(
+                    replayed.backgroundMask,
+                    maskWidth,
+                    maskHeight,
+                    maskGeom,
+                  )
+                : null;
+              regions = classifyCellsBilinear(fgDown, maskGeom, req.settings, bgDown);
+            } else {
+              const fgCov = computeCellCoverage(
+                replayed.foregroundMask,
+                maskWidth,
+                maskHeight,
+                maskGeom,
+              );
+              const bgCov = replayed.hasBackgroundMask
+                ? computeCellCoverage(replayed.backgroundMask, maskWidth, maskHeight, maskGeom)
+                : null;
+              regions = classifyCells(fgCov, maskGeom, req.settings, bgCov);
+            }
+            const computed = computeSliceStatsAndBoxPlots(
+              {
+                shift: cached.shiftMap,
+                fwhm: cached.fwhmMap,
+                amplitude: cached.amplitudeMap,
+              },
+              regions,
+            );
+            stats = computed.stats;
+            boxPlots = computed.boxPlots;
+          }
+
+          if (req.returnMasks) {
+            foregroundMask = replayed.foregroundMask;
+            backgroundMask = replayed.backgroundMask;
+          }
         }
 
         const transfers: Transferable[] = [];
         if (hist) transfers.push(hist.bins.buffer);
         if (regions) transfers.push(regions.buffer);
-
-        let foregroundMask: Uint8Array | undefined;
-        let excludeMask: Uint8Array | undefined;
-        if (req.returnMasks) {
-          foregroundMask = replayed.foregroundMask;
-          excludeMask = replayed.excludeMask;
-          transfers.push(foregroundMask.buffer, excludeMask.buffer);
+        if (foregroundMask && backgroundMask) {
+          transfers.push(foregroundMask.buffer, backgroundMask.buffer);
         }
 
         post(
@@ -465,10 +515,11 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
               histogramRange: hist ? { min: hist.minVal, max: hist.maxVal } : undefined,
               histogramSource: hist ? source : undefined,
               foregroundMask,
-              excludeMask,
+              backgroundMask,
               maskWidth,
               maskHeight,
-              hasManualExclude: replayed.hasManualExclude,
+              maskAlignedToScan: useScanMaskSpace,
+              hasBackgroundMask,
             },
           },
           transfers,

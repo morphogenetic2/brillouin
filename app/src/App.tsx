@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildBatchPlan } from './core/batch';
 import { buildCellsCsv, buildResultsCsv } from './core/exports';
-import { checkScaleAgreement } from './core/frontPanel';
-import { computeAutoFitCentreFrame, frameAtFitCentre, validateFrameCentre } from './core/geometry';
+import { computeAutoFitCentreFrame, frameAtFitCentre } from './core/geometry';
 import {
   getLastThreshold,
   getLastThresholdForSource,
@@ -14,14 +13,17 @@ import {
 } from './core/maskOps';
 import { discoverAcquisitions, type DiscoveredAcquisition, type InputFileItem } from './core/parsers';
 import { parseSession, serializeSession } from './core/session';
-import { computeSliceFlags } from './core/statistics';
 import {
-  APP_VERSION,
+  computeSliceMapRanges,
+  deriveFlagsAndStatus,
+  sliceHasUsableBf,
+  type SliceRecord,
+} from './core/sliceModel';
+import {
   DEFAULT_SLICE_SETTINGS,
   regionCodeToName,
   type ColormapName,
   type FrameRect,
-  type GridGeometry,
   type MaskOp,
   type MaskTarget,
   type ObjectPolarity,
@@ -31,15 +33,15 @@ import {
   type ScaleInfo,
   type SessionSliceEntry,
   type SkippedFolder,
-  type SliceBoxPlots,
   type SliceFlag,
   type SliceSettings,
-  type SliceStats,
   type SliceStatus,
   type ThresholdSource,
 } from './core/types';
 import { BFViewer, type ViewerTool } from './components/BFViewer';
+import { ConfirmDialog } from './components/ConfirmDialog';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { FrameScalePanels } from './components/FrameScalePanels';
 import { HelpModal } from './components/HelpModal';
 import { HelpTip } from './components/HelpTip';
@@ -67,108 +69,6 @@ import {
 import { installHoverWheelControls } from './utils/wheelControls';
 import { AnalysisWorkerClient } from './worker/workerClient';
 
-interface SliceRecord {
-  id: string;
-  folderName: string;
-  timestampMs: number;
-  suffix: number;
-  xAbs: number | null;
-  yAbs: number | null;
-  zAbs: number | null;
-  hasBfImage: boolean;
-  isDarkBfImage: boolean;
-  hasFrontPanel: boolean;
-  // Raw loaded data
-  width: number;
-  height: number;
-  bfRgba: Uint8ClampedArray;
-  inpaintedGray: Uint8Array;
-  detectedFrame: FrameRect | null;
-  defaultFrame: FrameRect | null;
-  frame: FrameRect | null;
-  frameManuallyEdited: boolean;
-  fitCenterX: number | null;
-  fitCenterY: number | null;
-  laserWavelengthNm: number | null;
-  spectraFiles: Map<number, File>;
-  N: number;
-  nx: number;
-  ny: number;
-  stepMm: number;
-  xValuesMm: number[];
-  yValuesMm: number[];
-  maps: Record<ParameterKey, Float64Array>;
-  mapRanges: Record<ParameterKey, { min: number; max: number } | null>;
-  scaleInfo: ScaleInfo;
-  // Segmentation & history
-  ops: MaskOp[];
-  undoStack: MaskOp[][];
-  redoStack: MaskOp[][];
-  settings: SliceSettings;
-  touched: boolean;
-  reviewed: boolean;
-  autoSegmented: boolean;
-  // Computed outputs
-  geom: GridGeometry | null;
-  regions: Uint8Array | null;
-  stats: SliceStats | null;
-  boxPlots: SliceBoxPlots | null;
-  histogramBins: Uint32Array | null;
-  histogramRange: { min: number; max: number } | null;
-  histogramSource: ThresholdSource;
-  otsuThreshold: number | null;
-  foregroundMask: Uint8Array | null;
-  excludeMask: Uint8Array | null;
-  maskWidth: number;
-  maskHeight: number;
-  lastError: string | null;
-  analyzing: boolean;
-}
-
-function sliceHasUsableBf(slice: {
-  hasBfImage: boolean;
-  detectedFrame: FrameRect | null;
-  isDarkBfImage: boolean;
-}): boolean {
-  return slice.hasBfImage && !(slice.detectedFrame === null && slice.isDarkBfImage);
-}
-
-function deriveFlagsAndStatus(
-  slice: SliceRecord,
-  mapOnly: boolean,
-): { flags: SliceFlag[]; status: SliceStatus } {
-  const centreOk =
-    mapOnly || !slice.frame
-      ? true
-      : validateFrameCentre(slice.frame, slice.fitCenterX, slice.fitCenterY);
-  const scaleMismatch = mapOnly
-    ? false
-    : !checkScaleAgreement(slice.scaleInfo.effectivePxPerMm, slice.frame, slice.stepMm, slice.N);
-  const flags = computeSliceFlags({
-    hasFrame: mapOnly ? true : slice.frame !== null,
-    centreOk,
-    hasFrontPanel: slice.hasFrontPanel,
-    scaleSource: slice.scaleInfo.source,
-    scaleMismatch,
-    isAllBackgroundMode: slice.ops.length === 0,
-    stats: slice.stats,
-    hasError: slice.lastError !== null,
-  });
-
-  let status: SliceStatus;
-  if (slice.reviewed) {
-    status = 'reviewed';
-  } else if (flags.length > 0) {
-    status = 'flagged';
-  } else if (slice.ops.length === 0) {
-    status = 'background';
-  } else {
-    status = 'auto';
-  }
-
-  return { flags, status };
-}
-
 export const App: React.FC = () => {
   const workerRef = useRef<AnalysisWorkerClient | null>(null);
   if (!workerRef.current) {
@@ -187,6 +87,7 @@ export const App: React.FC = () => {
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
   const batchCancelRef = useRef(false);
   const [segmentUntouchedWithOtsu, setSegmentUntouchedWithOtsu] = useState(false);
+  const [batchFillRemainingBg, setBatchFillRemainingBg] = useState(true);
   const [sessionMessage, setSessionMessage] = useState<string | null>(null);
 
   // Viewer & tool UI state
@@ -205,6 +106,7 @@ export const App: React.FC = () => {
   const [viewerParamMap, setViewerParamMap] = useState<ParameterKey | null>(null);
   const [forceSegmentBrightfield, setForceSegmentBrightfield] = useState(false);
   const [regionOpacity, setRegionOpacity] = useState<number>(0.55);
+  const [mapOpacity, setMapOpacity] = useState<number>(1.0);
   const [show3DModal, setShow3DModal] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
   const [spectrumCell, setSpectrumCell] = useState<{ sliceId: string; i: number; j: number } | null>(
@@ -239,6 +141,15 @@ export const App: React.FC = () => {
       setToastMessage(null);
       toastTimerRef.current = null;
     }, 2800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
   }, []);
   const [viewerHeight, setViewerHeight] = useState<number>(() => {
     try {
@@ -446,6 +357,13 @@ export const App: React.FC = () => {
   } | null>(null);
   const showMaskRef = useRef(showMask);
   showMaskRef.current = showMask;
+  const dismissBfRunIdRef = useRef(0);
+  const skipNextDismissBfEffectRef = useRef(false);
+  const skipAutoAnalyzeRef = useRef<{
+    id: string;
+    crop: boolean;
+    source: ThresholdSource;
+  } | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -491,8 +409,15 @@ export const App: React.FC = () => {
   const anyAnalyzing = useMemo(() => slices.some((s) => s.analyzing), [slices]);
 
   const updateSliceById = useCallback(
-    (id: string, updater: (prev: SliceRecord) => SliceRecord) => {
+    (id: string, updater: (prev: SliceRecord) => SliceRecord): SliceRecord | null => {
+      let updated: SliceRecord | null = null;
+      slicesRef.current = slicesRef.current.map((s) => {
+        if (s.id !== id) return s;
+        updated = updater(s);
+        return updated;
+      });
       setSlices((prev) => prev.map((s) => (s.id === id ? updater(s) : s)));
+      return updated;
     },
     [],
   );
@@ -516,7 +441,7 @@ export const App: React.FC = () => {
       fwhmMap: s.maps.fwhm,
       amplitudeMap: s.maps.amplitude,
     });
-  }, [sliceHasUsableBf]);
+  }, []);
 
   const runAnalyzeForSlice = useCallback(
     async (
@@ -532,6 +457,7 @@ export const App: React.FC = () => {
       try {
         await ensureSliceHydrated(sliceId);
         const sliceObj = slicesRef.current.find((s) => s.id === sliceId);
+        if (!sliceObj) return;
         const sliceMapOnly = isSliceMapOnly(sliceObj, dismissBfRef.current);
         const res = await workerRef.current!.analyzeSlice({
           sliceId,
@@ -559,10 +485,11 @@ export const App: React.FC = () => {
           histogramRange: res.histogramRange ?? s.histogramRange,
           histogramSource: res.histogramSource ?? s.histogramSource,
           otsuThreshold: res.otsuThreshold ?? s.otsuThreshold,
-          foregroundMask: res.foregroundMask ?? s.foregroundMask,
-          excludeMask: res.excludeMask ?? s.excludeMask,
+          foregroundMask: returnMasks ? (res.foregroundMask ?? null) : null,
+          backgroundMask: returnMasks ? (res.backgroundMask ?? null) : null,
           maskWidth: res.maskWidth,
           maskHeight: res.maskHeight,
+          maskAlignedToScan: Boolean(res.maskAlignedToScan),
           analyzing: false,
           lastError: null,
         }));
@@ -575,7 +502,66 @@ export const App: React.FC = () => {
         }));
       }
     },
-    [updateSliceById, ensureSliceHydrated],
+    [updateSliceById, ensureSliceHydrated, isSliceMapOnly],
+  );
+
+  // Materializes full-resolution FG/BG masks on demand (for Mask overlay or PNG export)
+  const ensureMasksForSlice = useCallback(
+    async (
+      slice: SliceRecord,
+    ): Promise<{
+      foregroundMask: Uint8Array;
+      backgroundMask: Uint8Array;
+      maskWidth: number;
+      maskHeight: number;
+    } | null> => {
+      const expectedLen = slice.maskWidth * slice.maskHeight;
+      if (
+        slice.foregroundMask &&
+        slice.backgroundMask &&
+        expectedLen > 0 &&
+        slice.foregroundMask.length === expectedLen &&
+        slice.backgroundMask.length === expectedLen
+      ) {
+        return {
+          foregroundMask: slice.foregroundMask,
+          backgroundMask: slice.backgroundMask,
+          maskWidth: slice.maskWidth,
+          maskHeight: slice.maskHeight,
+        };
+      }
+      await ensureSliceHydrated(slice.id);
+      const live = slicesRef.current.find((s) => s.id === slice.id);
+      if (!live) return null;
+      const sliceMapOnly = isSliceMapOnly(live, dismissBfRef.current);
+      const res = await workerRef.current!.analyzeSlice({
+        sliceId: live.id,
+        frame: live.frame,
+        ops: live.ops,
+        settings: live.settings,
+        pxPerMm: live.scaleInfo.effectivePxPerMm,
+        cropHistogram: cropToScanRef.current,
+        returnMasks: true,
+        skipHistogram: true,
+        mapOnly: sliceMapOnly,
+      });
+      if (!res?.foregroundMask || !res.backgroundMask) return null;
+      updateSliceById(live.id, (s) => ({
+        ...s,
+        foregroundMask: res.foregroundMask ?? null,
+        backgroundMask: res.backgroundMask ?? null,
+        maskWidth: res.maskWidth,
+        maskHeight: res.maskHeight,
+        maskAlignedToScan: Boolean(res.maskAlignedToScan),
+      }));
+      return {
+        foregroundMask: res.foregroundMask,
+        backgroundMask: res.backgroundMask,
+        maskWidth: res.maskWidth,
+        maskHeight: res.maskHeight,
+      };
+    },
+    [ensureSliceHydrated, isSliceMapOnly, updateSliceById],
   );
 
   // Clear any in-progress histogram drag state when switching slices, and gently highlight
@@ -597,6 +583,13 @@ export const App: React.FC = () => {
   // Recompute histogram/mask when selecting a different slice, toggling cropToScan, or switching threshold source
   useEffect(() => {
     if (!selectedSlice || isLoadingFolder) return;
+    const skip = skipAutoAnalyzeRef.current;
+    if (skip) {
+      skipAutoAnalyzeRef.current = null;
+      if (skip.id === selectedSlice.id && skip.crop === cropToScan && skip.source === thresholdSource) {
+        return;
+      }
+    }
     void runAnalyzeForSlice(
       selectedSlice.id,
       selectedSlice.frame,
@@ -604,25 +597,49 @@ export const App: React.FC = () => {
       selectedSlice.settings,
       selectedSlice.scaleInfo.effectivePxPerMm,
       cropToScan,
-      true,
+      showMaskRef.current,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, cropToScan, thresholdSource]);
 
-  // Re-analyze all loaded slices whenever "Dismiss BF image" (map-only mode) is toggled
+  // Fetch full-resolution masks on demand when the user turns the Mask overlay on
   useEffect(() => {
+    if (!showMask || !selectedSlice || isLoadingFolder) return;
+    if (selectedSlice.foregroundMask && selectedSlice.backgroundMask) return;
+    void runAnalyzeForSlice(
+      selectedSlice.id,
+      selectedSlice.frame,
+      selectedSlice.ops,
+      selectedSlice.settings,
+      selectedSlice.scaleInfo.effectivePxPerMm,
+      cropToScanRef.current,
+      true,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showMask, selectedId]);
+
+  // Re-analyze all loaded slices whenever "Show BF image" (map-only mode) is toggled
+  useEffect(() => {
+    if (skipNextDismissBfEffectRef.current) {
+      skipNextDismissBfEffectRef.current = false;
+      return;
+    }
     if (isLoadingFolder || slicesRef.current.length === 0) return;
-    const targets = slicesRef.current;
+    const runId = ++dismissBfRunIdRef.current;
+    const targetIds = slicesRef.current.map((s) => s.id);
     void (async () => {
-      for (const s of targets) {
+      for (const id of targetIds) {
+        if (dismissBfRunIdRef.current !== runId) return;
+        const live = slicesRef.current.find((x) => x.id === id);
+        if (!live) continue;
         await runAnalyzeForSlice(
-          s.id,
-          s.frame,
-          s.ops,
-          s.settings,
-          s.scaleInfo.effectivePxPerMm,
+          live.id,
+          live.frame,
+          live.ops,
+          live.settings,
+          live.scaleInfo.effectivePxPerMm,
           cropToScanRef.current,
-          s.id === selectedIdRef.current,
+          live.id === selectedIdRef.current && showMaskRef.current,
         );
       }
     })();
@@ -717,7 +734,7 @@ export const App: React.FC = () => {
           pxPerMm: effectivePxPerMm,
           cropHistogram: cropToScanRef.current,
           histogramSource: sliceMapOnly ? 'shift' : 'brightfield',
-          returnMasks: idx === 0,
+          returnMasks: idx === 0 && showMaskRef.current,
           mapOnly: sliceMapOnly,
         });
 
@@ -755,28 +772,16 @@ export const App: React.FC = () => {
             fwhm: payload.fwhmMap,
             amplitude: payload.amplitudeMap,
           },
-          mapRanges: (() => {
-            const calc = (arr: Float64Array): { min: number; max: number } | null => {
-              let min = Number.POSITIVE_INFINITY;
-              let max = Number.NEGATIVE_INFINITY;
-              for (let j = 0; j < payload.ny; j++) {
-                const rowOff = j * payload.N;
-                for (let i = 0; i < payload.nx; i++) {
-                  const v = arr[rowOff + i]!;
-                  if (Number.isFinite(v)) {
-                    if (v < min) min = v;
-                    if (v > max) max = v;
-                  }
-                }
-              }
-              return Number.isFinite(min) && Number.isFinite(max) ? { min, max } : null;
-            };
-            return {
-              shift: calc(payload.shiftMap),
-              fwhm: calc(payload.fwhmMap),
-              amplitude: calc(payload.amplitudeMap),
-            };
-          })(),
+          mapRanges: computeSliceMapRanges(
+            {
+              shift: payload.shiftMap,
+              fwhm: payload.fwhmMap,
+              amplitude: payload.amplitudeMap,
+            },
+            payload.N,
+            payload.nx,
+            payload.ny,
+          ),
           scaleInfo: {
             panelPxPerMm: payload.panelPxPerMm,
             effectivePxPerMm,
@@ -803,9 +808,10 @@ export const App: React.FC = () => {
           histogramSource: analysis?.histogramSource ?? thresholdSourceRef.current,
           otsuThreshold: analysis?.otsuThreshold ?? null,
           foregroundMask: analysis?.foregroundMask ?? null,
-          excludeMask: analysis?.excludeMask ?? null,
+          backgroundMask: analysis?.backgroundMask ?? null,
           maskWidth: analysis?.maskWidth ?? payload.width,
           maskHeight: analysis?.maskHeight ?? payload.height,
+          maskAlignedToScan: Boolean(analysis?.maskAlignedToScan),
           lastError: null,
           analyzing: false,
         });
@@ -827,8 +833,26 @@ export const App: React.FC = () => {
         );
       }
 
+      const firstSlice = loaded[0] ?? null;
+      const defaultCropToScan = firstSlice
+        ? !(sliceHasUsableBf(firstSlice) && firstSlice.detectedFrame === null)
+        : true;
+      const cropChangedOnLoad = defaultCropToScan !== cropToScanRef.current;
+      if (cropChangedOnLoad) {
+        cropToScanRef.current = defaultCropToScan;
+        setCropToScan(defaultCropToScan);
+      }
+
+      if (firstSlice && !cropChangedOnLoad) {
+        skipAutoAnalyzeRef.current = {
+          id: firstSlice.id,
+          crop: defaultCropToScan,
+          source: firstSlice.histogramSource,
+        };
+      }
+      slicesRef.current = loaded;
       setSlices(loaded);
-      selectSingleSlice(loaded[0]?.id ?? null);
+      selectSingleSlice(firstSlice?.id ?? null);
     } catch (err) {
       setSessionMessage(`Failed to load folder: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -848,24 +872,24 @@ export const App: React.FC = () => {
   // Push a new op log onto undo stack & trigger analysis
   const commitOps = useCallback(
     (slice: SliceRecord, nextOps: MaskOp[], opts?: { clearTouched?: boolean; baseOps?: MaskOp[] }) => {
-      const prevOps = opts?.baseOps ?? slice.ops;
-      updateSliceById(slice.id, (s) => ({
+      const updated = updateSliceById(slice.id, (s) => ({
         ...s,
         ops: nextOps,
-        undoStack: [...s.undoStack, prevOps],
+        undoStack: [...s.undoStack, opts?.baseOps ?? s.ops],
         redoStack: [],
         touched: opts?.clearTouched ? false : true,
         reviewed: false,
         autoSegmented: false,
       }));
+      const target = updated ?? slice;
       void runAnalyzeForSlice(
-        slice.id,
-        slice.frame,
+        target.id,
+        target.frame,
         nextOps,
-        slice.settings,
-        slice.scaleInfo.effectivePxPerMm,
+        target.settings,
+        target.scaleInfo.effectivePxPerMm,
         cropToScanRef.current,
-        true,
+        target.id === selectedIdRef.current && showMaskRef.current,
       );
     },
     [updateSliceById, runAnalyzeForSlice],
@@ -880,6 +904,8 @@ export const App: React.FC = () => {
       try {
         await ensureSliceHydrated(job.sliceId);
         const sliceObj = slicesRef.current.find((s) => s.id === job.sliceId);
+        if (!sliceObj) continue;
+        const wantMasks = showMaskRef.current;
         const res = await workerRef.current!.analyzeSlice({
           sliceId: job.sliceId,
           frame: job.frame,
@@ -887,7 +913,7 @@ export const App: React.FC = () => {
           settings: job.settings,
           pxPerMm: job.pxPerMm,
           cropHistogram: cropToScanRef.current,
-          returnMasks: showMaskRef.current,
+          returnMasks: wantMasks,
           skipHistogram: true,
           mapOnly: isSliceMapOnly(sliceObj, dismissBfRef.current),
         });
@@ -898,10 +924,11 @@ export const App: React.FC = () => {
             regions: res.regions,
             stats: res.stats,
             boxPlots: res.boxPlots,
-            foregroundMask: res.foregroundMask ?? s.foregroundMask,
-            excludeMask: res.excludeMask ?? s.excludeMask,
+            foregroundMask: wantMasks ? (res.foregroundMask ?? null) : null,
+            backgroundMask: wantMasks ? (res.backgroundMask ?? null) : null,
             maskWidth: res.maskWidth,
             maskHeight: res.maskHeight,
+            maskAlignedToScan: Boolean(res.maskAlignedToScan),
             analyzing: false,
             lastError: null,
           }));
@@ -913,13 +940,19 @@ export const App: React.FC = () => {
         previewInFlightRef.current = false;
       }
     }
-  }, [updateSliceById, ensureSliceHydrated]);
+  }, [updateSliceById, ensureSliceHydrated, isSliceMapOnly]);
 
   const applyThresholdOpForSource = useCallback(
-    (ops: readonly MaskOp[], t: number, polarity: ObjectPolarity, source: ThresholdSource): MaskOp[] =>
+    (
+      ops: readonly MaskOp[],
+      t: number,
+      polarity: ObjectPolarity,
+      source: ThresholdSource,
+      target: MaskTarget = 'foreground',
+    ): MaskOp[] =>
       source === 'brightfield'
-        ? upsertThresholdOp(ops, t, polarity)
-        : upsertMapThresholdOp(ops, source, t, polarity),
+        ? upsertThresholdOp(ops, t, polarity, target)
+        : upsertMapThresholdOp(ops, source, t, polarity, target),
     [],
   );
 
@@ -941,6 +974,7 @@ export const App: React.FC = () => {
         t,
         getPolarityForSource(selectedSlice.settings, source),
         source,
+        maskTarget,
       );
       updateSliceById(selectedSlice.id, (s) => ({ ...s, ops: nextOps }));
       pendingPreviewRef.current = {
@@ -952,7 +986,14 @@ export const App: React.FC = () => {
       };
       void drainPreviewQueue();
     },
-    [selectedSlice, updateSliceById, drainPreviewQueue, applyThresholdOpForSource, getPolarityForSource],
+    [
+      selectedSlice,
+      maskTarget,
+      updateSliceById,
+      drainPreviewQueue,
+      applyThresholdOpForSource,
+      getPolarityForSource,
+    ],
   );
 
   const handleCommitThreshold = useCallback(
@@ -967,28 +1008,32 @@ export const App: React.FC = () => {
         t,
         getPolarityForSource(selectedSlice.settings, source),
         source,
+        maskTarget,
       );
       commitOps(selectedSlice, nextOps, { baseOps });
     },
-    [selectedSlice, commitOps, applyThresholdOpForSource, getPolarityForSource],
+    [selectedSlice, maskTarget, commitOps, applyThresholdOpForSource, getPolarityForSource],
   );
 
   const handleCancelThresholdDrag = useCallback(() => {
     pendingPreviewRef.current = null;
     const baseOps = dragBaseOpsRef.current;
     dragBaseOpsRef.current = null;
-    if (!selectedSlice || !baseOps) return;
-    updateSliceById(selectedSlice.id, (s) => ({ ...s, ops: baseOps }));
+    const cur = selectedIdRef.current
+      ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
+      : null;
+    if (!cur || !baseOps) return;
+    const updated = updateSliceById(cur.id, (s) => ({ ...s, ops: baseOps })) ?? cur;
     void runAnalyzeForSlice(
-      selectedSlice.id,
-      selectedSlice.frame,
+      updated.id,
+      updated.frame,
       baseOps,
-      selectedSlice.settings,
-      selectedSlice.scaleInfo.effectivePxPerMm,
+      updated.settings,
+      updated.scaleInfo.effectivePxPerMm,
       cropToScanRef.current,
-      true,
+      showMaskRef.current,
     );
-  }, [selectedSlice, updateSliceById, runAnalyzeForSlice]);
+  }, [updateSliceById, runAnalyzeForSlice]);
 
   const handleAutoOtsu = useCallback(() => {
     if (
@@ -1004,9 +1049,10 @@ export const App: React.FC = () => {
       selectedSlice.otsuThreshold,
       getPolarityForSource(selectedSlice.settings, source),
       source,
+      maskTarget,
     );
     commitOps(selectedSlice, nextOps);
-  }, [selectedSlice, commitOps, applyThresholdOpForSource, getPolarityForSource]);
+  }, [selectedSlice, maskTarget, commitOps, applyThresholdOpForSource, getPolarityForSource]);
 
   const handleClear = useCallback(() => {
     if (!selectedSlice || selectedSlice.ops.length === 0) return;
@@ -1015,10 +1061,11 @@ export const App: React.FC = () => {
   }, [selectedSlice, commitOps, showToast]);
 
   const handleClearStack = useCallback(async () => {
-    const targets = slicesRef.current.filter((s) => s.ops.length > 0);
-    if (targets.length === 0) return;
-    for (const s of targets) {
-      updateSliceById(s.id, (prev) => ({
+    const targetIds = slicesRef.current.filter((s) => s.ops.length > 0).map((s) => s.id);
+    if (targetIds.length === 0) return;
+    let cleared = 0;
+    for (const id of targetIds) {
+      const updated = updateSliceById(id, (prev) => ({
         ...prev,
         ops: [],
         undoStack: [...prev.undoStack, prev.ops],
@@ -1027,70 +1074,100 @@ export const App: React.FC = () => {
         reviewed: false,
         autoSegmented: false,
       }));
+      if (!updated) continue;
+      cleared++;
       await runAnalyzeForSlice(
-        s.id,
-        s.frame,
+        updated.id,
+        updated.frame,
         [],
-        s.settings,
-        s.scaleInfo.effectivePxPerMm,
+        updated.settings,
+        updated.scaleInfo.effectivePxPerMm,
         cropToScanRef.current,
-        s.id === selectedIdRef.current,
+        updated.id === selectedIdRef.current && showMaskRef.current,
       );
     }
-    showToast(`Cleared segmentation on ${targets.length} slice(s)`);
+    showToast(`Cleared segmentation on ${cleared} slice(s)`);
   }, [updateSliceById, runAnalyzeForSlice, showToast]);
 
   const handleUndo = useCallback(() => {
-    if (!selectedSlice || selectedSlice.undoStack.length === 0) return;
-    const prevOps = selectedSlice.undoStack[selectedSlice.undoStack.length - 1]!;
-    updateSliceById(selectedSlice.id, (s) => ({
-      ...s,
-      ops: prevOps,
-      undoStack: s.undoStack.slice(0, -1),
-      redoStack: [...s.redoStack, s.ops],
-      touched: prevOps.length > 0 && !s.autoSegmented,
-      autoSegmented: prevOps.length > 0 ? s.autoSegmented : false,
-      reviewed: false,
-    }));
+    const cur = selectedIdRef.current
+      ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
+      : null;
+    if (!cur || cur.undoStack.length === 0) return;
+    const prevOps = cur.undoStack[cur.undoStack.length - 1]!;
+    const updated =
+      updateSliceById(cur.id, (s) => ({
+        ...s,
+        ops: prevOps,
+        undoStack: s.undoStack.slice(0, -1),
+        redoStack: [...s.redoStack, s.ops],
+        touched: prevOps.length > 0 && !s.autoSegmented,
+        autoSegmented: prevOps.length > 0 ? s.autoSegmented : false,
+        reviewed: false,
+      })) ?? cur;
     void runAnalyzeForSlice(
-      selectedSlice.id,
-      selectedSlice.frame,
+      updated.id,
+      updated.frame,
       prevOps,
-      selectedSlice.settings,
-      selectedSlice.scaleInfo.effectivePxPerMm,
+      updated.settings,
+      updated.scaleInfo.effectivePxPerMm,
       cropToScanRef.current,
-      true,
+      showMaskRef.current,
     );
-  }, [selectedSlice, updateSliceById, runAnalyzeForSlice]);
+  }, [updateSliceById, runAnalyzeForSlice]);
 
   const handleRedo = useCallback(() => {
-    if (!selectedSlice || selectedSlice.redoStack.length === 0) return;
-    const nextOps = selectedSlice.redoStack[selectedSlice.redoStack.length - 1]!;
-    updateSliceById(selectedSlice.id, (s) => ({
-      ...s,
-      ops: nextOps,
-      undoStack: [...s.undoStack, s.ops],
-      redoStack: s.redoStack.slice(0, -1),
-      touched: nextOps.length > 0,
-      autoSegmented: false,
-      reviewed: false,
-    }));
+    const cur = selectedIdRef.current
+      ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
+      : null;
+    if (!cur || cur.redoStack.length === 0) return;
+    const nextOps = cur.redoStack[cur.redoStack.length - 1]!;
+    const updated =
+      updateSliceById(cur.id, (s) => ({
+        ...s,
+        ops: nextOps,
+        undoStack: [...s.undoStack, s.ops],
+        redoStack: s.redoStack.slice(0, -1),
+        touched: nextOps.length > 0,
+        autoSegmented: false,
+        reviewed: false,
+      })) ?? cur;
     void runAnalyzeForSlice(
-      selectedSlice.id,
-      selectedSlice.frame,
+      updated.id,
+      updated.frame,
       nextOps,
-      selectedSlice.settings,
-      selectedSlice.scaleInfo.effectivePxPerMm,
+      updated.settings,
+      updated.scaleInfo.effectivePxPerMm,
       cropToScanRef.current,
-      true,
+      showMaskRef.current,
     );
-  }, [selectedSlice, updateSliceById, runAnalyzeForSlice]);
+  }, [updateSliceById, runAnalyzeForSlice]);
 
-  // Global keyboard shortcuts (Undo/Redo, slice navigation, tools, brush size, overlays, help)
+  const handleBucketFill = useCallback(
+    (target: MaskTarget) => {
+      const cur = selectedIdRef.current
+        ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
+        : null;
+      if (!cur) return;
+      commitOps(cur, [
+        ...cur.ops,
+        {
+          type: 'fillUnselected',
+          ...(target !== 'foreground' ? { target } : {}),
+        },
+      ]);
+    },
+    [commitOps],
+  );
+
+  // Global keyboard shortcuts (Undo/Redo, slice navigation, tools, bucket fill, brush size, overlays, help)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || targetEl?.isContentEditable) {
+        return;
+      }
 
       if (confirmDialog) {
         if (e.key === 'Escape') {
@@ -1144,18 +1221,25 @@ export const App: React.FC = () => {
         }
       } else if (key === 'b') {
         setTool('brush');
+      } else if (key === 's') {
+        setTool('marquee');
       } else if (key === 'l') {
         setTool('lasso');
       } else if (key === 'p') {
         setTool('polygon');
       } else if (key === 'e') {
         setTool('eraser');
-      } else if (key === 'h') {
-        setTool('pan');
-      } else if (e.key === '[') {
-        setBrushRadius((r) => Math.max(1, r - 2));
-      } else if (e.key === ']') {
-        setBrushRadius((r) => Math.min(100, r + 2));
+      } else if (key === 'g') {
+        setTool('bucket');
+      } else if (e.key === '[' || e.key === ']') {
+        const curSlice = selectedIdRef.current
+          ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
+          : null;
+        const maxR = Math.max(100, Math.round((curSlice?.geom?.cellStep ?? 20) * 4));
+        const delta = Math.max(2, Math.round(maxR / 50));
+        setBrushRadius((r) =>
+          e.key === '[' ? Math.max(1, r - delta) : Math.min(maxR, r + delta),
+        );
       } else if (key === 'm') {
         setShowMask((v) => !v);
       } else if (key === 'r') {
@@ -1207,17 +1291,17 @@ export const App: React.FC = () => {
     prevSliceWithOps,
     dismissBf,
     isSliceMapOnly,
-    sliceHasUsableBf,
     commitOps,
     showToast,
   ]);
 
   const handleCommitStroke = useCallback(
     (points: Point[], radius: number, value: 0 | 1, target: MaskTarget) => {
-      if (!selectedSlice) return;
-      const space = selectedSlice.geom
-        ? gridSpaceFromGeom(selectedSlice.geom, selectedMapOnly)
-        : undefined;
+      const cur = selectedIdRef.current
+        ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
+        : null;
+      if (!cur) return;
+      const space = cur.geom ? gridSpaceFromGeom(cur.geom, selectedMapOnlyRef.current) : undefined;
       const op: MaskOp = {
         type: 'stroke',
         points,
@@ -1226,17 +1310,18 @@ export const App: React.FC = () => {
         target,
         ...(space ? { space } : {}),
       };
-      commitOps(selectedSlice, [...selectedSlice.ops, op]);
+      commitOps(cur, [...cur.ops, op]);
     },
-    [selectedSlice, selectedMapOnly, commitOps],
+    [commitOps],
   );
 
   const handleCommitPolygon = useCallback(
     (points: Point[], value: 0 | 1, target: MaskTarget) => {
-      if (!selectedSlice) return;
-      const space = selectedSlice.geom
-        ? gridSpaceFromGeom(selectedSlice.geom, selectedMapOnly)
-        : undefined;
+      const cur = selectedIdRef.current
+        ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
+        : null;
+      if (!cur) return;
+      const space = cur.geom ? gridSpaceFromGeom(cur.geom, selectedMapOnlyRef.current) : undefined;
       const op: MaskOp = {
         type: 'polygon',
         points,
@@ -1244,17 +1329,18 @@ export const App: React.FC = () => {
         target,
         ...(space ? { space } : {}),
       };
-      commitOps(selectedSlice, [...selectedSlice.ops, op]);
+      commitOps(cur, [...cur.ops, op]);
     },
-    [selectedSlice, selectedMapOnly, commitOps],
+    [commitOps],
   );
 
   const handleCommitLasso = useCallback(
     (points: Point[], value: 0 | 1, target: MaskTarget) => {
-      if (!selectedSlice) return;
-      const space = selectedSlice.geom
-        ? gridSpaceFromGeom(selectedSlice.geom, selectedMapOnly)
-        : undefined;
+      const cur = selectedIdRef.current
+        ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
+        : null;
+      if (!cur) return;
+      const space = cur.geom ? gridSpaceFromGeom(cur.geom, selectedMapOnlyRef.current) : undefined;
       const op: MaskOp = {
         type: 'lasso',
         points,
@@ -1262,93 +1348,118 @@ export const App: React.FC = () => {
         target,
         ...(space ? { space } : {}),
       };
-      commitOps(selectedSlice, [...selectedSlice.ops, op]);
+      commitOps(cur, [...cur.ops, op]);
     },
-    [selectedSlice, selectedMapOnly, commitOps],
+    [commitOps],
   );
 
   const handleChangeObjectPolarity = (polarity: ObjectPolarity) => {
-    if (!selectedSlice) return;
+    const cur = selectedIdRef.current
+      ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
+      : null;
+    if (!cur) return;
     const source = thresholdSourceRef.current;
-    const nextSettings: SliceSettings =
-      source === 'brightfield'
-        ? { ...selectedSlice.settings, objectPolarity: polarity }
-        : { ...selectedSlice.settings, mapPolarity: polarity };
-    const updatedOps = updateLastThresholdPolarity(selectedSlice.ops, source, polarity);
-    const nextOps = updatedOps ?? selectedSlice.ops;
-
-    updateSliceById(selectedSlice.id, (s) => ({
-      ...s,
-      settings: nextSettings,
-      ops: nextOps,
-      undoStack: updatedOps ? [...s.undoStack, s.ops] : s.undoStack,
-      redoStack: updatedOps ? [] : s.redoStack,
-      touched: updatedOps ? true : s.touched,
-      reviewed: false,
-      autoSegmented: updatedOps ? false : s.autoSegmented,
-    }));
+    const updated = updateSliceById(cur.id, (s) => {
+      const nextSettings: SliceSettings =
+        source === 'brightfield'
+          ? { ...s.settings, objectPolarity: polarity }
+          : { ...s.settings, mapPolarity: polarity };
+      const updatedOps = updateLastThresholdPolarity(s.ops, source, polarity);
+      const nextOps = updatedOps ?? s.ops;
+      return {
+        ...s,
+        settings: nextSettings,
+        ops: nextOps,
+        undoStack: updatedOps ? [...s.undoStack, s.ops] : s.undoStack,
+        redoStack: updatedOps ? [] : s.redoStack,
+        touched: updatedOps ? true : s.touched,
+        reviewed: false,
+        autoSegmented: updatedOps ? false : s.autoSegmented,
+      };
+    });
+    if (!updated) return;
     void runAnalyzeForSlice(
-      selectedSlice.id,
-      selectedSlice.frame,
-      nextOps,
-      nextSettings,
-      selectedSlice.scaleInfo.effectivePxPerMm,
+      updated.id,
+      updated.frame,
+      updated.ops,
+      updated.settings,
+      updated.scaleInfo.effectivePxPerMm,
       cropToScanRef.current,
-      true,
+      showMaskRef.current,
     );
   };
 
   const handleChangeSettings = (patch: Partial<SliceSettings>) => {
-    if (!selectedSlice) return;
-    const nextSettings = { ...selectedSlice.settings, ...patch };
-    updateSliceById(selectedSlice.id, (s) => ({ ...s, settings: nextSettings }));
+    const cur = selectedIdRef.current
+      ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
+      : null;
+    if (!cur) return;
+    const updated = updateSliceById(cur.id, (s) => ({
+      ...s,
+      settings: { ...s.settings, ...patch },
+    }));
+    if (!updated) return;
     void runAnalyzeForSlice(
-      selectedSlice.id,
-      selectedSlice.frame,
-      selectedSlice.ops,
-      nextSettings,
-      selectedSlice.scaleInfo.effectivePxPerMm,
+      updated.id,
+      updated.frame,
+      updated.ops,
+      updated.settings,
+      updated.scaleInfo.effectivePxPerMm,
       cropToScanRef.current,
-      true,
+      showMaskRef.current,
     );
   };
 
   const handleApplySettingsToAllUntouched = async () => {
-    if (!selectedSlice) return;
-    const tpl = selectedSlice.settings;
-    const targets = slicesRef.current.filter((s) => !s.touched && s.id !== selectedSlice.id);
-    for (const s of targets) {
-      const nextSettings: SliceSettings = { ...tpl };
-      updateSliceById(s.id, (prev) => ({ ...prev, settings: nextSettings }));
+    const cur = selectedIdRef.current
+      ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
+      : null;
+    if (!cur) return;
+    const tpl: SliceSettings = { ...cur.settings };
+    const targetIds = slicesRef.current
+      .filter((s) => !s.touched && s.id !== cur.id)
+      .map((s) => s.id);
+    let applied = 0;
+    for (const id of targetIds) {
+      const updated = updateSliceById(id, (prev) => ({
+        ...prev,
+        settings: { ...tpl },
+      }));
+      if (!updated) continue;
+      applied++;
       await runAnalyzeForSlice(
-        s.id,
-        s.frame,
-        s.ops,
-        nextSettings,
-        s.scaleInfo.effectivePxPerMm,
+        updated.id,
+        updated.frame,
+        updated.ops,
+        updated.settings,
+        updated.scaleInfo.effectivePxPerMm,
         cropToScanRef.current,
         false,
       );
     }
-    showToast(`Applied settings to ${targets.length} untouched slice(s)`);
+    showToast(`Applied settings to ${applied} untouched slice(s)`);
   };
 
   const handleChangeFrame = (nextFrame: FrameRect, manuallyEdited = true) => {
-    if (!selectedSlice) return;
-    updateSliceById(selectedSlice.id, (s) => ({
+    const cur = selectedIdRef.current
+      ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
+      : null;
+    if (!cur) return;
+    const updated = updateSliceById(cur.id, (s) => ({
       ...s,
       frame: nextFrame,
       frameManuallyEdited: manuallyEdited,
       reviewed: false,
     }));
+    if (!updated) return;
     void runAnalyzeForSlice(
-      selectedSlice.id,
-      nextFrame,
-      selectedSlice.ops,
-      selectedSlice.settings,
-      selectedSlice.scaleInfo.effectivePxPerMm,
+      updated.id,
+      updated.frame,
+      updated.ops,
+      updated.settings,
+      updated.scaleInfo.effectivePxPerMm,
       cropToScanRef.current,
-      true,
+      showMaskRef.current,
     );
   };
 
@@ -1375,26 +1486,27 @@ export const App: React.FC = () => {
   };
 
   const handleSetManualScale = (pxPerMm: number) => {
-    if (!selectedSlice) return;
+    const cur = selectedIdRef.current
+      ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
+      : null;
+    if (!cur) return;
     // If frame was auto-placed without a detected yellow frame and no manual edits/ops exist yet,
     // resize the auto-placed frame to match the new calibration scale.
     const shouldResizeAutoFrame =
-      selectedSlice.detectedFrame === null &&
-      !selectedSlice.frameManuallyEdited &&
-      selectedSlice.ops.length === 0;
+      cur.detectedFrame === null && !cur.frameManuallyEdited && cur.ops.length === 0;
     const nextFrame = shouldResizeAutoFrame
       ? (computeAutoFitCentreFrame({
-          fitCenterX: selectedSlice.fitCenterX,
-          fitCenterY: selectedSlice.fitCenterY,
+          fitCenterX: cur.fitCenterX,
+          fitCenterY: cur.fitCenterY,
           effectivePxPerMm: pxPerMm,
-          stepMm: selectedSlice.stepMm,
-          N: selectedSlice.N,
-          imgWidth: selectedSlice.width,
-          imgHeight: selectedSlice.height,
-        }) ?? selectedSlice.frame)
-      : selectedSlice.frame;
+          stepMm: cur.stepMm,
+          N: cur.N,
+          imgWidth: cur.width,
+          imgHeight: cur.height,
+        }) ?? cur.frame)
+      : cur.frame;
 
-    updateSliceById(selectedSlice.id, (s) => ({
+    const updated = updateSliceById(cur.id, (s) => ({
       ...s,
       frame: nextFrame,
       defaultFrame: shouldResizeAutoFrame ? nextFrame : s.defaultFrame,
@@ -1405,14 +1517,15 @@ export const App: React.FC = () => {
         source: 'manual',
       },
     }));
+    if (!updated) return;
     void runAnalyzeForSlice(
-      selectedSlice.id,
-      nextFrame,
-      selectedSlice.ops,
-      selectedSlice.settings,
+      updated.id,
+      updated.frame,
+      updated.ops,
+      updated.settings,
       pxPerMm,
       cropToScanRef.current,
-      true,
+      showMaskRef.current,
     );
   };
 
@@ -1461,17 +1574,18 @@ export const App: React.FC = () => {
             batchSource,
             sMapOnly,
           );
-          nextOps =
+          const threshOp: MaskOp =
             batchSource === 'brightfield' && !sMapOnly
-              ? [{ type: 'threshold', threshold: otsu.otsuThreshold, object: item.objectPolarity }]
-              : [
-                  {
-                    type: 'mapThreshold',
-                    param: batchSource === 'brightfield' ? 'shift' : batchSource,
-                    threshold: otsu.otsuThreshold,
-                    object: item.mapPolarity,
-                  },
-                ];
+              ? { type: 'threshold', threshold: otsu.otsuThreshold, object: item.objectPolarity }
+              : {
+                  type: 'mapThreshold',
+                  param: batchSource === 'brightfield' ? 'shift' : batchSource,
+                  threshold: otsu.otsuThreshold,
+                  object: item.mapPolarity,
+                };
+          nextOps = batchFillRemainingBg
+            ? [threshOp, { type: 'fillUnselected', target: 'background' }]
+            : [threshOp];
           autoSegmented = true;
         }
 
@@ -1487,11 +1601,12 @@ export const App: React.FC = () => {
               ? 'shift'
               : thresholdSourceRef.current
             : thresholdSourceRef.current,
-          returnMasks: s.id === selectedIdRef.current,
+          returnMasks: s.id === selectedIdRef.current && showMaskRef.current,
           mapOnly: sMapOnly,
         });
 
         if (res) {
+          const wantMasks = s.id === selectedIdRef.current && showMaskRef.current;
           updateSliceById(s.id, (prev) => ({
             ...prev,
             ops: nextOps,
@@ -1505,10 +1620,11 @@ export const App: React.FC = () => {
             histogramRange: res.histogramRange ?? prev.histogramRange,
             histogramSource: res.histogramSource ?? prev.histogramSource,
             otsuThreshold: res.otsuThreshold ?? prev.otsuThreshold,
-            foregroundMask: res.foregroundMask ?? prev.foregroundMask,
-            excludeMask: res.excludeMask ?? prev.excludeMask,
+            foregroundMask: wantMasks ? (res.foregroundMask ?? null) : null,
+            backgroundMask: wantMasks ? (res.backgroundMask ?? null) : null,
             maskWidth: res.maskWidth,
             maskHeight: res.maskHeight,
+            maskAlignedToScan: Boolean(res.maskAlignedToScan),
             lastError: null,
             analyzing: false,
           }));
@@ -1528,35 +1644,42 @@ export const App: React.FC = () => {
     param: ParameterKey,
     threshold: number,
     keepHigher: boolean,
+    fillRemainingBg: boolean,
   ) => {
     setShow3DModal(false);
     const polarity: ObjectPolarity = keepHigher ? 'bright' : 'dark';
-    const currentSlices = slicesRef.current;
-    for (const s of currentSlices) {
-      if (!s.geom) continue;
-      const nextOps: MaskOp[] = [{ type: 'mapThreshold', param, threshold, object: polarity }];
-      const nextSettings: SliceSettings = { ...s.settings, mapPolarity: polarity };
-      updateSliceById(s.id, (prev) => ({
+    const targetIds = slicesRef.current.map((s) => s.id);
+    let appliedCount = 0;
+    for (const id of targetIds) {
+      const live = slicesRef.current.find((x) => x.id === id);
+      if (!live || !live.geom) continue;
+      const threshOp: MaskOp = { type: 'mapThreshold', param, threshold, object: polarity };
+      const nextOps: MaskOp[] = fillRemainingBg
+        ? [threshOp, { type: 'fillUnselected', target: 'background' }]
+        : [threshOp];
+      const updated = updateSliceById(id, (prev) => ({
         ...prev,
         ops: nextOps,
-        settings: nextSettings,
+        settings: { ...prev.settings, mapPolarity: polarity },
         undoStack: [...prev.undoStack, prev.ops],
         redoStack: [],
         touched: true,
         reviewed: false,
         autoSegmented: false,
       }));
+      if (!updated) continue;
+      appliedCount++;
       await runAnalyzeForSlice(
-        s.id,
-        s.frame,
+        updated.id,
+        updated.frame,
         nextOps,
-        nextSettings,
-        s.scaleInfo.effectivePxPerMm,
+        updated.settings,
+        updated.scaleInfo.effectivePxPerMm,
         cropToScanRef.current,
-        s.id === selectedIdRef.current,
+        updated.id === selectedIdRef.current && showMaskRef.current,
       );
     }
-    showToast(`Applied 3D ${param} cutoff to ${currentSlices.length} slices`);
+    showToast(`Applied 3D ${param} threshold to ${appliedCount} slice(s)`);
   };
 
   // Review queue (flagged slices)
@@ -1599,6 +1722,9 @@ export const App: React.FC = () => {
       if (s.scaleInfo.manualPxPerMm !== null) {
         entry.manualPxPerMm = s.scaleInfo.manualPxPerMm;
       }
+      if (s.reviewed) {
+        entry.reviewed = true;
+      }
       map[s.id] = entry;
     }
     downloadTextFile(
@@ -1617,7 +1743,13 @@ export const App: React.FC = () => {
     try {
       const text = await file.text();
       const session = parseSession(text);
-      if (typeof session.dismissBf === 'boolean' && session.dismissBf !== dismissBfRef.current) {
+      const dismissBfChanged =
+        typeof session.dismissBf === 'boolean' && session.dismissBf !== dismissBfRef.current;
+      if (dismissBfChanged && typeof session.dismissBf === 'boolean') {
+        // Cancel any in-flight dismissBf loop and suppress the duplicate effect run;
+        // this handler re-analyzes every slice with its restored (or current) ops.
+        dismissBfRunIdRef.current++;
+        skipNextDismissBfEffectRef.current = true;
         dismissBfRef.current = session.dismissBf;
         setDismissBf(session.dismissBf);
         if (session.dismissBf) {
@@ -1625,10 +1757,26 @@ export const App: React.FC = () => {
         }
       }
       let restored = 0;
+      const targetIds = slicesRef.current.map((s) => s.id);
 
-      for (const s of slicesRef.current) {
+      for (const id of targetIds) {
+        const s = slicesRef.current.find((x) => x.id === id);
+        if (!s) continue;
         const entry = session.slices[s.id];
-        if (!entry) continue;
+        if (!entry) {
+          if (dismissBfChanged) {
+            await runAnalyzeForSlice(
+              s.id,
+              s.frame,
+              s.ops,
+              s.settings,
+              s.scaleInfo.effectivePxPerMm,
+              cropToScanRef.current,
+              s.id === selectedIdRef.current && showMaskRef.current,
+            );
+          }
+          continue;
+        }
         restored++;
         const nextScaleInfo: ScaleInfo =
           entry.manualPxPerMm !== undefined
@@ -1666,7 +1814,7 @@ export const App: React.FC = () => {
           redoStack: [],
           touched: entry.ops.length > 0,
           autoSegmented: false,
-          reviewed: false,
+          reviewed: Boolean(entry.reviewed),
         }));
         await runAnalyzeForSlice(
           s.id,
@@ -1675,7 +1823,7 @@ export const App: React.FC = () => {
           entry.settings,
           nextScaleInfo.effectivePxPerMm,
           cropToScanRef.current,
-          s.id === selectedIdRef.current,
+          s.id === selectedIdRef.current && showMaskRef.current,
         );
       }
 
@@ -1737,7 +1885,7 @@ export const App: React.FC = () => {
     if (!selectedSlice || selectedSlice.ops.length === 0) return;
     setConfirmDialog({
       title: 'Clear slice segmentation',
-      message: `Clear the current segmentation on "${selectedSlice.id}"? This resets the slice to all background (undoable with Ctrl+Z).`,
+      message: `Clear the current segmentation on "${selectedSlice.id}"? This resets the slice to unselected (undoable with Ctrl+Z).`,
       confirmLabel: 'Clear slice',
       onConfirm: () => {
         setConfirmDialog(null);
@@ -1751,7 +1899,7 @@ export const App: React.FC = () => {
     if (segmentedCount === 0) return;
     setConfirmDialog({
       title: 'Clear stack segmentation',
-      message: `Clear the segmentation on all ${segmentedCount} segmented slice(s) in this stack? Every slice will be reset to all background (undoable per slice with Ctrl+Z).`,
+      message: `Clear the segmentation on all ${segmentedCount} segmented slice(s) in this stack? Every slice will be reset to unselected (undoable per slice with Ctrl+Z).`,
       confirmLabel: 'Clear stack',
       onConfirm: () => {
         setConfirmDialog(null);
@@ -1957,6 +2105,7 @@ export const App: React.FC = () => {
         }
       }
 
+      slicesRef.current = remaining;
       setSlices(remaining);
       setSelectedId(nextSelected);
       const nextSelSet = new Set<string>();
@@ -2218,7 +2367,7 @@ export const App: React.FC = () => {
         timestampMs: s.timestampMs,
         suffix: s.suffix,
         zAbs: s.zAbs,
-        status: sliceMeta.get(s.id)?.status ?? 'background',
+        status: sliceMeta.get(s.id)?.status ?? ('unselected' as const),
         hasUsableBf: sliceHasUsableBf(s),
         stats: s.stats,
       })),
@@ -2230,7 +2379,6 @@ export const App: React.FC = () => {
       <header className="app-header">
         <div className="app-brand">
           <h1>Brillouin Map Analyzer</h1>
-          <span className="version-tag">v{APP_VERSION}</span>
           {sessionMessage && <span className="muted">{sessionMessage}</span>}
         </div>
         <div className="header-actions">
@@ -2389,18 +2537,29 @@ export const App: React.FC = () => {
               Segment untouched slices with Otsu
             </label>
             {segmentUntouchedWithOtsu && (
-              <div className="muted" style={{ fontSize: 11, marginTop: -4 }}>
-                Otsu target:{' '}
-                <span className="mono" style={{ color: 'var(--text-primary)' }}>
-                  {thresholdSource === 'brightfield'
-                    ? 'Brightfield'
-                    : thresholdSource === 'shift'
-                      ? 'Shift map'
-                      : thresholdSource === 'fwhm'
-                        ? 'FWHM map'
-                        : 'Amplitude map'}
-                </span>
-              </div>
+              <>
+                <label className="check-row" style={{ marginTop: -2, paddingLeft: 16, fontSize: 11 }}>
+                  <input
+                    type="checkbox"
+                    checked={batchFillRemainingBg}
+                    disabled={isBusy}
+                    onChange={(e) => setBatchFillRemainingBg(e.target.checked)}
+                  />
+                  Fill remaining as Background
+                </label>
+                <div className="muted" style={{ fontSize: 11, marginTop: -2 }}>
+                  Otsu target:{' '}
+                  <span className="mono" style={{ color: 'var(--text-primary)' }}>
+                    {thresholdSource === 'brightfield'
+                      ? 'Brightfield'
+                      : thresholdSource === 'shift'
+                        ? 'Shift map'
+                        : thresholdSource === 'fwhm'
+                          ? 'FWHM map'
+                          : 'Amplitude map'}
+                  </span>
+                </div>
+              </>
             )}
             <div className="btn-row">
               <button
@@ -2489,18 +2648,29 @@ export const App: React.FC = () => {
             dismissBf={selectedMapOnly}
             geom={selectedSlice?.geom ?? null}
             regions={selectedSlice?.regions ?? null}
-            hasMask={Boolean(selectedSlice?.foregroundMask)}
+            hasMask={Boolean(selectedSlice)}
             onExportResultsCsv={handleExportResultsCsv}
             onExportCellsCsv={handleExportCellsCsv}
             onExportMaskPng={() => {
-              if (selectedSlice?.foregroundMask) {
-                void exportMaskPng(
-                  selectedSlice.foregroundMask,
-                  selectedSlice.maskWidth,
-                  selectedSlice.maskHeight,
-                  selectedSlice.id,
-                );
-              }
+              if (!selectedSlice) return;
+              const sliceSnap = selectedSlice;
+              void (async () => {
+                try {
+                  const masks = await ensureMasksForSlice(sliceSnap);
+                  if (masks) {
+                    await exportMaskPng(
+                      masks.foregroundMask,
+                      masks.maskWidth,
+                      masks.maskHeight,
+                      sliceSnap.id,
+                    );
+                  }
+                } catch (err) {
+                  showToast(
+                    `Failed to export mask PNG: ${err instanceof Error ? err.message : String(err)}`,
+                  );
+                }
+              })();
             }}
             onExportRegionMapPng={() => {
               if (selectedSlice?.geom && selectedSlice.regions) {
@@ -2508,30 +2678,47 @@ export const App: React.FC = () => {
               }
             }}
             onExportOverlayPng={() => {
-              if (selectedSlice) {
-                const activeParam = effectiveViewerParamMap;
-                void exportOverlayPng(
-                  selectedSlice.bfRgba,
-                  selectedMapOnly ? selectedSlice.maskWidth : selectedSlice.width,
-                  selectedMapOnly ? selectedSlice.maskHeight : selectedSlice.height,
-                  selectedSlice.geom,
-                  selectedSlice.regions,
-                  selectedSlice.foregroundMask,
-                  selectedSlice.excludeMask,
-                  {
-                    cropToScan: selectedMapOnly ? true : cropToScan,
-                    dismissBf: selectedMapOnly,
-                    paramData: activeParam ? selectedSlice.maps[activeParam] : null,
-                    paramRange:
-                      activeParam && lockStackScale ? stackRanges[activeParam] : null,
-                    colormap,
-                    showMask,
-                    showRegions,
-                    showCentres,
-                  },
-                  selectedSlice.id,
-                );
-              }
+              if (!selectedSlice) return;
+              const activeParam = effectiveViewerParamMap;
+              const sliceSnap = selectedSlice;
+              void (async () => {
+                try {
+                  const masks = showMask ? await ensureMasksForSlice(sliceSnap) : null;
+                  await exportOverlayPng(
+                    sliceSnap.bfRgba,
+                    selectedMapOnly
+                      ? (masks?.maskWidth ?? sliceSnap.maskWidth)
+                      : sliceSnap.width,
+                    selectedMapOnly
+                      ? (masks?.maskHeight ?? sliceSnap.maskHeight)
+                      : sliceSnap.height,
+                    sliceSnap.geom,
+                    sliceSnap.regions,
+                    masks?.foregroundMask ?? sliceSnap.foregroundMask,
+                    masks?.backgroundMask ?? sliceSnap.backgroundMask,
+                    {
+                      cropToScan: selectedMapOnly ? true : cropToScan,
+                      dismissBf: selectedMapOnly,
+                      maskWidth: masks?.maskWidth ?? sliceSnap.maskWidth,
+                      maskHeight: masks?.maskHeight ?? sliceSnap.maskHeight,
+                      maskAlignedToScan: sliceSnap.maskAlignedToScan,
+                      paramData: activeParam ? sliceSnap.maps[activeParam] : null,
+                      paramRange:
+                        activeParam && lockStackScale ? stackRanges[activeParam] : null,
+                      colormap,
+                      mapOpacity,
+                      showMask,
+                      showRegions,
+                      showCentres,
+                    },
+                    sliceSnap.id,
+                  );
+                } catch (err) {
+                  showToast(
+                    `Failed to export overlay PNG: ${err instanceof Error ? err.message : String(err)}`,
+                  );
+                }
+              })();
             }}
             onExportCroppedPng={() => {
               if (selectedSlice?.geom) {
@@ -2574,12 +2761,17 @@ export const App: React.FC = () => {
             height={selectedSlice?.height ?? 0}
             maskWidth={selectedSlice?.maskWidth ?? selectedSlice?.width ?? 0}
             maskHeight={selectedSlice?.maskHeight ?? selectedSlice?.height ?? 0}
+            maskAlignedToScan={selectedSlice?.maskAlignedToScan ?? false}
+            roiNotFound={Boolean(
+              selectedSlice && sliceHasUsableBf(selectedSlice) && selectedSlice.detectedFrame === null,
+            )}
+            scalePxPerMm={selectedSlice?.scaleInfo.effectivePxPerMm ?? null}
             frame={selectedSlice?.frame ?? null}
             geom={selectedSlice?.geom ?? null}
             regions={selectedSlice?.regions ?? null}
             maps={selectedSlice?.maps ?? null}
             foregroundMask={selectedSlice?.foregroundMask ?? null}
-            excludeMask={selectedSlice?.excludeMask ?? null}
+            backgroundMask={selectedSlice?.backgroundMask ?? null}
             tool={tool}
             maskTarget={maskTarget}
             eraseMode={eraseMode}
@@ -2605,11 +2797,13 @@ export const App: React.FC = () => {
             }
             colormap={colormap}
             regionOpacity={regionOpacity}
+            mapOpacity={mapOpacity}
             isBusy={isBusy}
             isLoading={isLoadingFolder}
             loadProgress={loadProgress}
             isModalOpen={Boolean(show3DModal || spectrumCell || showHelpModal || confirmDialog)}
             onChangeRegionOpacity={setRegionOpacity}
+            onChangeMapOpacity={setMapOpacity}
             onSelectParamMap={setActiveViewerParamMap}
             onCloseParamMap={() => {
               if (!selectedMapOnly) setActiveViewerParamMap(null);
@@ -2625,6 +2819,7 @@ export const App: React.FC = () => {
             onCommitStroke={handleCommitStroke}
             onCommitPolygon={handleCommitPolygon}
             onCommitLasso={handleCommitLasso}
+            onBucketFill={handleBucketFill}
           />
 
           <div
@@ -2700,28 +2895,30 @@ export const App: React.FC = () => {
             )}
 
             {centerTab === 'stats' && (
-              <StatsTabContent
-                hasSelectedSlice={Boolean(selectedSlice)}
-                isComputing={isBusy || anyAnalyzing}
-                lastError={selectedSlice?.lastError ?? null}
-                geom={selectedSlice?.geom ?? null}
-                stats={selectedSlice?.stats ?? null}
-                boxPlots={selectedSlice?.boxPlots ?? null}
-                boxPlotParam={boxPlotParam}
-                onChangeBoxPlotParam={setBoxPlotParam}
-                onRetry={() => {
-                  if (!selectedSlice) return;
-                  void runAnalyzeForSlice(
-                    selectedSlice.id,
-                    selectedSlice.frame,
-                    selectedSlice.ops,
-                    selectedSlice.settings,
-                    selectedSlice.scaleInfo.effectivePxPerMm,
-                    cropToScanRef.current,
-                    true,
-                  );
-                }}
-              />
+              <ErrorBoundary label="Stats tab">
+                <StatsTabContent
+                  hasSelectedSlice={Boolean(selectedSlice)}
+                  isComputing={isBusy || anyAnalyzing}
+                  lastError={selectedSlice?.lastError ?? null}
+                  geom={selectedSlice?.geom ?? null}
+                  stats={selectedSlice?.stats ?? null}
+                  boxPlots={selectedSlice?.boxPlots ?? null}
+                  boxPlotParam={boxPlotParam}
+                  onChangeBoxPlotParam={setBoxPlotParam}
+                  onRetry={() => {
+                    if (!selectedSlice) return;
+                    void runAnalyzeForSlice(
+                      selectedSlice.id,
+                      selectedSlice.frame,
+                      selectedSlice.ops,
+                      selectedSlice.settings,
+                      selectedSlice.scaleInfo.effectivePxPerMm,
+                      cropToScanRef.current,
+                      showMaskRef.current,
+                    );
+                  }}
+                />
+              </ErrorBoundary>
             )}
 
             {centerTab === 'setup' && (
@@ -2746,7 +2943,7 @@ export const App: React.FC = () => {
                   }
                 }
                 opCount={selectedSlice?.ops.length ?? 0}
-                status={selectedMeta?.status ?? 'background'}
+                status={selectedMeta?.status ?? 'unselected'}
                 flags={selectedMeta?.flags ?? []}
                 disabled={!selectedSlice || isBusy}
                 onChangeFrame={handleChangeFrame}
@@ -2819,16 +3016,34 @@ export const App: React.FC = () => {
           onUndo={handleUndo}
           onRedo={handleRedo}
           onInvert={() => {
-            if (selectedSlice) commitOps(selectedSlice, [...selectedSlice.ops, { type: 'invert' }]);
+            if (selectedSlice) {
+              commitOps(selectedSlice, [
+                ...selectedSlice.ops,
+                { type: 'invert', ...(maskTarget !== 'foreground' ? { target: maskTarget } : {}) },
+              ]);
+            }
           }}
           onFillHoles={() => {
             if (selectedSlice) {
-              commitOps(selectedSlice, [...selectedSlice.ops, { type: 'fillHoles' }]);
+              commitOps(selectedSlice, [
+                ...selectedSlice.ops,
+                {
+                  type: 'fillHoles',
+                  ...(maskTarget !== 'foreground' ? { target: maskTarget } : {}),
+                },
+              ]);
             }
           }}
           onRemoveSmall={(minAreaUm2) => {
             if (selectedSlice) {
-              commitOps(selectedSlice, [...selectedSlice.ops, { type: 'removeSmall', minAreaUm2 }]);
+              commitOps(selectedSlice, [
+                ...selectedSlice.ops,
+                {
+                  type: 'removeSmall',
+                  minAreaUm2,
+                  ...(maskTarget !== 'foreground' ? { target: maskTarget } : {}),
+                },
+              ]);
             }
           }}
           onChangeSettings={handleChangeSettings}
@@ -2848,8 +3063,8 @@ export const App: React.FC = () => {
         <Voxel3DModal
           slices={slices}
           initialColormap={colormap}
-          onApplyCutoffTo2D={(param, threshold, keepHigher) => {
-            void handleApply3DCutoffTo2D(param, threshold, keepHigher);
+          onApplyCutoffTo2D={(param, threshold, keepHigher, fillRemainingBg) => {
+            void handleApply3DCutoffTo2D(param, threshold, keepHigher, fillRemainingBg);
           }}
           onClose={() => setShow3DModal(false)}
         />
@@ -2876,42 +3091,13 @@ export const App: React.FC = () => {
       )}
 
       {confirmDialog && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={confirmDialog.title}
-          onClick={() => setConfirmDialog(null)}
-        >
-          <div
-            className="panel"
-            style={{
-              width: 'min(420px, 92vw)',
-              padding: 16,
-              background: 'var(--bg-card)',
-              borderColor: 'var(--danger)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 12,
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ fontSize: 14, fontWeight: 600, color: '#fecaca' }}>
-              {confirmDialog.title}
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--text-primary)' }}>
-              {confirmDialog.message}
-            </div>
-            <div className="btn-row" style={{ justifyContent: 'flex-end' }}>
-              <button type="button" onClick={() => setConfirmDialog(null)}>
-                Cancel
-              </button>
-              <button type="button" className="danger" onClick={confirmDialog.onConfirm}>
-                {confirmDialog.confirmLabel}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          title={confirmDialog.title}
+          message={confirmDialog.message}
+          confirmLabel={confirmDialog.confirmLabel}
+          onConfirm={confirmDialog.onConfirm}
+          onCancel={() => setConfirmDialog(null)}
+        />
       )}
 
       {showHelpModal && <HelpModal onClose={() => setShowHelpModal(false)} />}

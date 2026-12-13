@@ -111,10 +111,11 @@ export interface AnalyzeSlicePayload {
   histogramRange?: { min: number; max: number };
   histogramSource?: ThresholdSource;
   foregroundMask?: Uint8Array;
-  excludeMask?: Uint8Array;
+  backgroundMask?: Uint8Array;
   maskWidth: number;
   maskHeight: number;
-  hasManualExclude: boolean;
+  maskAlignedToScan?: boolean;
+  hasBackgroundMask: boolean;
 }
 
 export interface ComputeOtsuPayload {

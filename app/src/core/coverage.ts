@@ -262,9 +262,10 @@ export function computeBilinearDownsampledMask(
 }
 
 /**
- * Applies independent, non-cascading Chebyshev erosion bands and optional outer-ring exclusion.
+ * Applies independent, non-cascading Chebyshev expansion bands (dilating FG and BG
+ * into unselected cells) and optional outer-ring clearing.
  */
-function applyErosionAndOuterRing(
+function applyBandsAndOuterRing(
   initial: Uint8Array,
   geom: GridGeometry,
   settings: SliceSettings,
@@ -274,29 +275,45 @@ function applyErosionAndOuterRing(
   const bandFg = Math.max(0, Math.floor(settings.bandFgCells));
   const bandBg = Math.max(0, Math.floor(settings.bandBgCells));
 
-  // Independent, non-cascading Chebyshev erosion bands read from `initial`, write to `out`.
-  // Uses an O(nx * ny) summed-area table over Foreground cells so performance is independent of band size.
+  // Independent, non-cascading Chebyshev expansion bands read from `initial`, write to `out`.
+  // Uses O(nx * ny) summed-area tables so performance is independent of band radius.
   if (bandFg > 0 || bandBg > 0) {
     const stride = nx + 1;
-    const fgIntegral = new Int32Array(stride * (ny + 1));
+    const fgIntegral = bandFg > 0 ? new Int32Array(stride * (ny + 1)) : null;
+    const bgIntegral = bandBg > 0 ? new Int32Array(stride * (ny + 1)) : null;
+
     for (let j = 0; j < ny; j++) {
-      let rowSum = 0;
+      let fgRowSum = 0;
+      let bgRowSum = 0;
       const srcRow = j * N;
       const prevRow = j * stride;
       const currRow = (j + 1) * stride;
       for (let i = 0; i < nx; i++) {
-        if (initial[srcRow + i] === RegionCode.Foreground) rowSum++;
-        fgIntegral[currRow + i + 1] = fgIntegral[prevRow + i + 1]! + rowSum;
+        const code = initial[srcRow + i];
+        if (fgIntegral) {
+          if (code === RegionCode.Foreground) fgRowSum++;
+          fgIntegral[currRow + i + 1] = fgIntegral[prevRow + i + 1]! + fgRowSum;
+        }
+        if (bgIntegral) {
+          if (code === RegionCode.Background) bgRowSum++;
+          bgIntegral[currRow + i + 1] = bgIntegral[prevRow + i + 1]! + bgRowSum;
+        }
       }
     }
 
-    const queryFgCount = (x0: number, y0: number, x1: number, y1: number): number =>
-      fgIntegral[(y1 + 1) * stride + (x1 + 1)]! -
-      fgIntegral[y0 * stride + (x1 + 1)]! -
-      fgIntegral[(y1 + 1) * stride + x0]! +
-      fgIntegral[y0 * stride + x0]!;
+    const queryCount = (
+      integral: Int32Array,
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+    ): number =>
+      integral[(y1 + 1) * stride + (x1 + 1)]! -
+      integral[y0 * stride + (x1 + 1)]! -
+      integral[(y1 + 1) * stride + x0]! +
+      integral[y0 * stride + x0]!;
 
-    const fullFgBoxArea = (2 * bandFg + 1) * (2 * bandFg + 1);
+    const netFgOverBg = bandFg - bandBg;
 
     for (let j = 0; j < ny; j++) {
       const rowOff = j * N;
@@ -304,23 +321,46 @@ function applyErosionAndOuterRing(
         const idx = rowOff + i;
         const code = initial[idx]!;
 
-        if (code === RegionCode.Foreground && bandFg > 0) {
-          if (i - bandFg < 0 || i + bandFg >= nx || j - bandFg < 0 || j + bandFg >= ny) {
-            // Outside data region is NoData (non-foreground)
-            out[idx] = RegionCode.Excluded;
-          } else {
-            const count = queryFgCount(i - bandFg, j - bandFg, i + bandFg, j + bandFg);
-            if (count < fullFgBoxArea) {
-              out[idx] = RegionCode.Excluded;
-            }
+        if (code === RegionCode.Unselected) {
+          let inFgBand = false;
+          if (fgIntegral) {
+            const x0 = Math.max(0, i - bandFg);
+            const y0 = Math.max(0, j - bandFg);
+            const x1 = Math.min(nx - 1, i + bandFg);
+            const y1 = Math.min(ny - 1, j + bandFg);
+            inFgBand = queryCount(fgIntegral, x0, y0, x1, y1) > 0;
           }
-        } else if (code === RegionCode.Background && bandBg > 0) {
-          const x0 = Math.max(0, i - bandBg);
-          const y0 = Math.max(0, j - bandBg);
-          const x1 = Math.min(nx - 1, i + bandBg);
-          const y1 = Math.min(ny - 1, j + bandBg);
-          if (queryFgCount(x0, y0, x1, y1) > 0) {
-            out[idx] = RegionCode.Excluded;
+
+          let inBgBand = false;
+          if (bgIntegral) {
+            const x0 = Math.max(0, i - bandBg);
+            const y0 = Math.max(0, j - bandBg);
+            const x1 = Math.min(nx - 1, i + bandBg);
+            const y1 = Math.min(ny - 1, j + bandBg);
+            inBgBand = queryCount(bgIntegral, x0, y0, x1, y1) > 0;
+          }
+
+          if (inFgBand && !inBgBand) {
+            out[idx] = RegionCode.Foreground;
+          } else if (inBgBand && !inFgBand) {
+            out[idx] = RegionCode.Background;
+          }
+        } else if (code === RegionCode.Background && netFgOverBg > 0 && fgIntegral) {
+          const x0 = Math.max(0, i - netFgOverBg);
+          const y0 = Math.max(0, j - netFgOverBg);
+          const x1 = Math.min(nx - 1, i + netFgOverBg);
+          const y1 = Math.min(ny - 1, j + netFgOverBg);
+          if (queryCount(fgIntegral, x0, y0, x1, y1) > 0) {
+            out[idx] = RegionCode.Foreground;
+          }
+        } else if (code === RegionCode.Foreground && netFgOverBg < 0 && bgIntegral) {
+          const r = -netFgOverBg;
+          const x0 = Math.max(0, i - r);
+          const y0 = Math.max(0, j - r);
+          const x1 = Math.min(nx - 1, i + r);
+          const y1 = Math.min(ny - 1, j + r);
+          if (queryCount(bgIntegral, x0, y0, x1, y1) > 0) {
+            out[idx] = RegionCode.Background;
           }
         }
       }
@@ -331,7 +371,7 @@ function applyErosionAndOuterRing(
     for (let j = 0; j < ny; j++) {
       for (let i = 0; i < nx; i++) {
         if (i === 0 || i === nx - 1 || j === 0 || j === ny - 1) {
-          out[j * N + i] = RegionCode.Excluded;
+          out[j * N + i] = RegionCode.Unselected;
         }
       }
     }
@@ -341,19 +381,18 @@ function applyErosionAndOuterRing(
 }
 
 /**
- * Classifies N x N cells from an 8-bit bilinearly downsampled mask (0..255):
+ * Classifies N x N cells from 8-bit bilinearly downsampled FG / BG masks (0..255):
  * 1. Cells outside nx x ny data region -> NoData
- * 2. Manual exclude downsampled value > 0 -> Excluded
- * 3. Foreground downsampled value === 255 (pure white) -> Foreground
- * 4. Foreground downsampled value === 0 (pure black) -> Background
- * 5. Aliased edge values 1..254 -> Excluded
- * 6. Optional erosion bands and outer-ring exclusion
+ * 2. Foreground downsampled value === 255 -> Foreground
+ * 3. Background downsampled value === 255 -> Background
+ * 4. Unselected or aliased edge values (0..254) -> Unselected
+ * 5. Optional FG/BG expansion bands and outer-border exclusion
  */
 export function classifyCellsBilinear(
   fgDownsampled: Uint8Array,
   geom: GridGeometry,
   settings: SliceSettings,
-  exDownsampled?: Uint8Array | null,
+  bgDownsampled?: Uint8Array | null,
 ): Uint8Array {
   const { N, nx, ny } = geom;
   const initial = new Uint8Array(N * N);
@@ -367,40 +406,38 @@ export function classifyCellsBilinear(
         continue;
       }
 
-      if (exDownsampled && exDownsampled[idx]! > 0) {
-        initial[idx] = RegionCode.Excluded;
-        continue;
-      }
-
-      const v = fgDownsampled[idx]!;
-      if (v === 255) {
+      const fgV = fgDownsampled[idx]!;
+      const bgV = bgDownsampled ? bgDownsampled[idx]! : 0;
+      if (fgV === 255) {
         initial[idx] = RegionCode.Foreground;
-      } else if (v === 0) {
+      } else if (bgV === 255) {
         initial[idx] = RegionCode.Background;
       } else {
-        initial[idx] = RegionCode.Excluded;
+        initial[idx] = RegionCode.Unselected;
       }
     }
   }
 
-  return applyErosionAndOuterRing(initial, geom, settings);
+  return applyBandsAndOuterRing(initial, geom, settings);
 }
 
 /**
- * Classifies N x N cells into RegionCode (Background, Foreground, Excluded, NoData):
+ * Classifies N x N cells into RegionCode (Unselected, Foreground, Background, NoData):
  * 1. Cells outside nx x ny data region -> NoData
- * 2. Manual exclude coverage >= cutoff (and > 0) -> Excluded
- * 3. Foreground coverage >= cutoff -> Foreground, else Background
- * 4. Independent, non-cascading Chebyshev erosion bands:
- *    - bandFgCells: Foreground cells within bandFgCells of a non-Foreground cell -> Excluded
- *    - bandBgCells: Background cells within bandBgCells of a Foreground cell -> Excluded
- * 5. Optional excludeOuterRing: data-region border cells -> Excluded
+ * 2. Foreground coverage >= feather cutoff -> Foreground
+ * 3. Background coverage >= feather cutoff -> Background
+ *    (If both exceed cutoff in the same cell, higher coverage wins)
+ * 4. Otherwise -> Unselected
+ * 5. Independent, non-cascading Chebyshev expansion bands:
+ *    - bandFgCells: expands Foreground into Unselected cells within bandFgCells
+ *    - bandBgCells: expands Background into Unselected cells within bandBgCells
+ * 6. Optional excludeOuterRing: clears the 1-cell data-region perimeter to Unselected
  */
 export function classifyCells(
   fgCoverage: Float32Array,
   geom: GridGeometry,
   settings: SliceSettings,
-  exCoverage?: Float32Array | null,
+  bgCoverage?: Float32Array | null,
 ): Uint8Array {
   const { N, nx, ny } = geom;
   const cutoff = Math.max(0, Math.min(1, settings.cutoff));
@@ -415,20 +452,23 @@ export function classifyCells(
         continue;
       }
 
-      if (exCoverage) {
-        const ex = exCoverage[idx]!;
-        if (ex > 0 && ex >= cutoff) {
-          initial[idx] = RegionCode.Excluded;
-          continue;
-        }
-      }
+      const fgCov = fgCoverage[idx]!;
+      const bgCov = bgCoverage ? bgCoverage[idx]! : 0;
+      // When cutoff === 0, require cov > 0 so an all-zero mask stays unselected
+      const isFg = cutoff === 0 ? fgCov > 0 : fgCov >= cutoff;
+      const isBg = cutoff === 0 ? bgCov > 0 : bgCov >= cutoff;
 
-      const cov = fgCoverage[idx]!;
-      // When cutoff === 0, require cov > 0 so an all-zero mask stays all background
-      const isFg = cutoff === 0 ? cov > 0 : cov >= cutoff;
-      initial[idx] = isFg ? RegionCode.Foreground : RegionCode.Background;
+      if (isFg && !isBg) {
+        initial[idx] = RegionCode.Foreground;
+      } else if (isBg && !isFg) {
+        initial[idx] = RegionCode.Background;
+      } else if (isFg && isBg) {
+        initial[idx] = fgCov >= bgCov ? RegionCode.Foreground : RegionCode.Background;
+      } else {
+        initial[idx] = RegionCode.Unselected;
+      }
     }
   }
 
-  return applyErosionAndOuterRing(initial, geom, settings);
+  return applyBandsAndOuterRing(initial, geom, settings);
 }
