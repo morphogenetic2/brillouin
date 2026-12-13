@@ -12,6 +12,7 @@ export interface SummarySliceRow {
 }
 
 interface AllSlicesPanelProps {
+  title?: string;
   slices: readonly SummarySliceRow[];
   selectedSliceId: string | null;
   selectedSliceIds?: ReadonlySet<string>;
@@ -254,6 +255,7 @@ const ZPlot: React.FC<{
 };
 
 export const AllSlicesPanel: React.FC<AllSlicesPanelProps> = ({
+  title,
   slices,
   selectedSliceId,
   selectedSliceIds,
@@ -297,7 +299,9 @@ export const AllSlicesPanel: React.FC<AllSlicesPanelProps> = ({
   return (
     <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div className="panel-title">
-        <span>All Slices ({slices.length})</span>
+        <span>
+          {title ?? 'All Slices'} ({slices.length})
+        </span>
         <div className="legend-row">
           <span>
             <span className="legend-dot" style={{ background: '#22c55e' }} />

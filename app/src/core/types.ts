@@ -237,10 +237,14 @@ export interface SessionSliceEntry {
   frame?: FrameRect;
   manualPxPerMm?: number;
   reviewed?: boolean;
+  /** Ops came from a batch Otsu run rather than hand edits (optional; absent = false). */
+  autoSegmented?: boolean;
 }
 
 export interface SessionFile {
   version: 1;
   dismissBf?: boolean;
+  /** Slice-list grouping ('position' = stacks by stage XY + step, 'single' = whole folder). */
+  stackMode?: 'position' | 'single';
   slices: Record<string, SessionSliceEntry>;
 }

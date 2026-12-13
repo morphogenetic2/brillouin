@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getColormapOverlayStyle, getColormapPackedLut } from '../core/colormaps';
 import { isFrameOutsideImage } from '../core/geometry';
 import type { InputFileItem } from '../core/parsers';
+import { focusedElementOwnsKey, spaceActivatesTarget } from '../utils/keyboardTargets';
 import { IconFit, IconFolder } from './Icons';
 import {
   RegionCode,
@@ -442,7 +443,8 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     return () => ro.disconnect();
   }, [scheduleRender]);
 
-  // Clear in-progress drawing when switching slices
+  // Clear in-progress drawing when switching slices or between BF and map-only space
+  // (draft points are in the old coordinate space and must not be committed in the new one)
   useEffect(() => {
     draftStrokeRef.current = null;
     draftMarqueeRef.current = null;
@@ -451,7 +453,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     setDraftPolygon([]);
     setDismissedRoiWarning(false);
     scheduleRender();
-  }, [bfRgba, scheduleRender]);
+  }, [bfRgba, dismissBf, scheduleRender]);
 
   // Clear in-progress polygon when switching away from the polygon tool
   useEffect(() => {
@@ -843,9 +845,9 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   // Keyboard shortcuts: Space for pan, Enter/Esc for polygon
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isModalOpen) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (isModalOpen || focusedElementOwnsKey(e)) return;
+      // Space / Enter on a focused button, checkbox or link must keep activating that control
+      if ((e.code === 'Space' || e.key === 'Enter') && spaceActivatesTarget(e.target)) return;
 
       if (e.code === 'Space') {
         e.preventDefault();

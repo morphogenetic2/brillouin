@@ -33,6 +33,10 @@ export interface ResultsCsvSliceInput {
   stats: SliceStats | null;
   settings: SliceSettings;
   threshold: number | null;
+  /** Image the threshold applies to: 'brightfield' (grey level 0-255) or a map parameter (map units). */
+  thresholdSource?: string | null;
+  /** Stack the slice belongs to (e.g. "Stack 2 (X -1342.4, Y 4997.5 µm)"). */
+  stack?: string | null;
   imageScalePxPerMm: number | null;
   flags: readonly SliceFlag[];
   reviewed: boolean;
@@ -57,6 +61,9 @@ const RESULTS_HEADERS = [
   'flags',
   'reviewed',
   'mask_mode',
+  // Appended columns (kept last so existing column positions stay stable)
+  'threshold_source',
+  'stack',
 ] as const;
 
 const PARAMS: readonly ParameterKey[] = ['shift', 'fwhm', 'amplitude'];
@@ -94,6 +101,8 @@ export function buildResultsCsv(slices: readonly ResultsCsvSliceInput[]): string
           csvQuote(flagsStr),
           slice.reviewed ? 'true' : 'false',
           slice.settings.maskDownsampleMode,
+          csvQuote(slice.thresholdSource ?? ''),
+          csvQuote(slice.stack ?? ''),
         ];
         lines.push(row.join(','));
       }
@@ -122,14 +131,15 @@ export interface CellsCsvInput {
 export function buildCellsCsv(input: CellsCsvInput): string {
   const { acquisition, geom, stepMm, xValuesMm, yValuesMm, regions, shift, fwhm, amplitude } = input;
   const lines: string[] = ['acquisition,x_um,y_um,region,shift,fwhm,amplitude'];
-  const { N } = geom;
+  // Only the scanned nx x ny area: rows/columns beyond it are NaN padding of the square N x N grid
+  const { N, nx, ny } = geom;
 
-  for (let j = 0; j < N; j++) {
+  for (let j = 0; j < ny; j++) {
     const yUm =
       j < yValuesMm.length
         ? yValuesMm[j]! * 1000
         : (yValuesMm[0] ?? 0) * 1000 + j * stepMm * 1000;
-    for (let i = 0; i < N; i++) {
+    for (let i = 0; i < nx; i++) {
       const idx = j * N + i;
       const xUm =
         i < xValuesMm.length

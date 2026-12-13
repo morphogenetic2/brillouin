@@ -366,6 +366,19 @@ export function getLastThreshold(ops: readonly MaskOp[]): number | null {
 }
 
 /**
+ * Returns which image the most recent threshold op was applied to ('brightfield' grey level
+ * or a Brillouin map parameter), so exported threshold values can be read with the right unit.
+ */
+export function getLastThresholdSource(ops: readonly MaskOp[]): ThresholdSource | null {
+  for (let i = ops.length - 1; i >= 0; i--) {
+    const op = ops[i]!;
+    if (op.type === 'threshold') return 'brightfield';
+    if (op.type === 'mapThreshold') return op.param;
+  }
+  return null;
+}
+
+/**
  * Returns the most recent threshold value matching a specific ThresholdSource,
  * stopping if a different threshold source overwrote it more recently.
  */

@@ -4,6 +4,8 @@ export interface BatchSliceInput {
   id: string;
   ops: readonly MaskOp[];
   touched: boolean;
+  /** True when the current ops came from a previous batch Otsu run (not hand-edited). */
+  autoSegmented?: boolean;
   settings: SliceSettings;
 }
 
@@ -27,6 +29,8 @@ export interface BatchOptions {
  * - When segmentUntouchedWithOtsu is true, untouched slices (and touched ones without ops)
  *   get an automatic Otsu mask with the current polarity, and settings (cutoff, bands, ring)
  *   are carried from the current slice while each slice keeps its own image scale.
+ * - Slices whose ops came from a previous batch Otsu run (autoSegmented) are re-segmented, so
+ *   re-running a batch picks up a new polarity or threshold source.
  */
 export function buildBatchPlan(
   slices: readonly BatchSliceInput[],
@@ -34,7 +38,7 @@ export function buildBatchPlan(
 ): BatchPlanItem[] {
   return slices.map((s) => {
     const hasOps = s.ops.length > 0;
-    const shouldOtsu = options.segmentUntouchedWithOtsu && !hasOps;
+    const shouldOtsu = options.segmentUntouchedWithOtsu && (!hasOps || Boolean(s.autoSegmented));
     const nextSettings: SliceSettings =
       !s.touched || shouldOtsu
         ? {

@@ -221,11 +221,12 @@ function validateFrame(raw: unknown): FrameRect | null {
 
 export function serializeSession(
   slices: Record<string, SessionSliceEntry>,
-  options?: { dismissBf?: boolean },
+  options?: { dismissBf?: boolean; stackMode?: 'position' | 'single' },
 ): string {
   const payload: SessionFile = {
     version: 1,
     ...(options?.dismissBf !== undefined ? { dismissBf: options.dismissBf } : {}),
+    ...(options?.stackMode !== undefined ? { stackMode: options.stackMode } : {}),
     slices,
   };
   return JSON.stringify(payload, null, 2);
@@ -250,6 +251,14 @@ export function parseSession(jsonText: string): SessionFile {
 
   if (root.dismissBf !== undefined && typeof root.dismissBf !== 'boolean') {
     throw new Error('Malformed session file: dismissBf must be a boolean');
+  }
+
+  if (
+    root.stackMode !== undefined &&
+    root.stackMode !== 'position' &&
+    root.stackMode !== 'single'
+  ) {
+    throw new Error('Malformed session file: stackMode must be "position" or "single"');
   }
 
   if (!root.slices || typeof root.slices !== 'object' || Array.isArray(root.slices)) {
@@ -304,18 +313,30 @@ export function parseSession(jsonText: string): SessionFile {
       reviewed = entry.reviewed;
     }
 
+    let autoSegmented: boolean | undefined;
+    if (entry.autoSegmented !== undefined) {
+      if (typeof entry.autoSegmented !== 'boolean') {
+        throw new Error(`Malformed autoSegmented flag in slice "${id}"`);
+      }
+      autoSegmented = entry.autoSegmented;
+    }
+
     outSlices[id] = {
       ops,
       settings,
       ...(frame ? { frame } : {}),
       ...(manualPxPerMm !== undefined ? { manualPxPerMm } : {}),
       ...(reviewed !== undefined ? { reviewed } : {}),
+      ...(autoSegmented ? { autoSegmented } : {}),
     };
   }
 
   return {
     version: 1,
     ...(typeof root.dismissBf === 'boolean' ? { dismissBf: root.dismissBf } : {}),
+    ...(root.stackMode === 'position' || root.stackMode === 'single'
+      ? { stackMode: root.stackMode }
+      : {}),
     slices: outSlices,
   };
 }

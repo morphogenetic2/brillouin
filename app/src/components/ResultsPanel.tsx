@@ -219,6 +219,8 @@ export const ExportsPanel: React.FC<ExportsPanelProps> = ({
 };
 
 interface ResultsPanelProps {
+  /** Heading for the summary (e.g. the active stack); defaults to "All Slices". */
+  title?: string;
   summaryRows: readonly SummarySliceRow[];
   selectedSliceId: string | null;
   selectedSliceIds?: ReadonlySet<string>;
@@ -231,6 +233,7 @@ interface ResultsPanelProps {
 }
 
 export const ResultsPanel: React.FC<ResultsPanelProps> = ({
+  title,
   summaryRows,
   selectedSliceId,
   selectedSliceIds,
@@ -241,6 +244,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
     <section className="results-section">
       {/* All Slices Summary & Mean vs Z Plots */}
       <AllSlicesPanel
+        title={title}
         slices={summaryRows}
         selectedSliceId={selectedSliceId}
         selectedSliceIds={selectedSliceIds}

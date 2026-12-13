@@ -12,6 +12,9 @@ interface PendingEntry {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   sliceId?: string;
+  /** clearAll() generation and per-slice removal token at send time (guards stale load replies). */
+  generation: number;
+  sliceToken: number;
 }
 
 export interface LoadSliceArgs {
@@ -67,6 +70,17 @@ export class AnalysisWorkerClient {
   private latestAnalyzeSeq = new Map<string, number>();
   private loadedSlices = new Set<string>();
   private inFlightHydrations = new Map<string, Promise<void>>();
+  /** Bumped by clearAll()/resetWorker(); load replies from an older generation never mark a slice loaded. */
+  private generation = 0;
+  /** Bumped per slice by removeSlice(); load replies sent before the removal never mark it loaded. */
+  private sliceTokens = new Map<string, number>();
+
+  private isCurrentLoad(entry: PendingEntry, sliceId: string): boolean {
+    return (
+      entry.generation === this.generation &&
+      entry.sliceToken === (this.sliceTokens.get(sliceId) ?? 0)
+    );
+  }
 
   private ensureWorker(): Worker {
     if (this.worker) return this.worker;
@@ -83,10 +97,14 @@ export class AnalysisWorkerClient {
       if (msg.type === 'error') {
         entry.reject(new Error(msg.message));
       } else if (msg.type === 'loadSliceResult') {
-        this.loadedSlices.add(msg.payload.sliceId);
+        if (this.isCurrentLoad(entry, msg.payload.sliceId)) {
+          this.loadedSlices.add(msg.payload.sliceId);
+        }
         entry.resolve(msg.payload);
       } else if (msg.type === 'hydrateSliceResult') {
-        this.loadedSlices.add(msg.sliceId);
+        if (this.isCurrentLoad(entry, msg.sliceId)) {
+          this.loadedSlices.add(msg.sliceId);
+        }
         entry.resolve(undefined);
       } else if (msg.type === 'analyzeSliceResult') {
         entry.resolve(msg.payload);
@@ -103,6 +121,12 @@ export class AnalysisWorkerClient {
     w.onerror = (ev: ErrorEvent) => {
       const message = ev.message || 'Analysis worker crashed';
       this.resetWorker(new Error(message));
+    };
+
+    // A reply that cannot be deserialized has no requestId to settle, so fail everything
+    // pending rather than leaving promises (and "analyzing" spinners) hanging forever.
+    w.onmessageerror = () => {
+      this.resetWorker(new Error('Analysis worker sent an unreadable message'));
     };
 
     this.worker = w;
@@ -125,10 +149,17 @@ export class AnalysisWorkerClient {
     this.latestAnalyzeSeq.clear();
     this.loadedSlices.clear();
     this.inFlightHydrations.clear();
+    this.generation++;
   }
 
   hasSlice(sliceId: string): boolean {
     return this.worker !== null && this.loadedSlices.has(sliceId);
+  }
+
+  /** True while a newer analyze request for this slice is still awaiting its reply. */
+  isAnalyzePending(sliceId: string): boolean {
+    const latest = this.latestAnalyzeSeq.get(sliceId);
+    return latest !== undefined && this.pending.has(latest);
   }
 
   async hydrateSlice(args: HydrateSliceArgs): Promise<void> {
@@ -176,6 +207,8 @@ export class AnalysisWorkerClient {
         resolve: resolve as (v: unknown) => void,
         reject,
         sliceId,
+        generation: this.generation,
+        sliceToken: sliceId ? (this.sliceTokens.get(sliceId) ?? 0) : 0,
       });
       try {
         w.postMessage(req, transfer);
@@ -191,6 +224,8 @@ export class AnalysisWorkerClient {
     this.latestAnalyzeSeq.clear();
     this.loadedSlices.clear();
     this.inFlightHydrations.clear();
+    this.sliceTokens.clear();
+    this.generation++;
     await this.send<void>({ type: 'clearAll', requestId });
   }
 
@@ -198,6 +233,7 @@ export class AnalysisWorkerClient {
     this.latestAnalyzeSeq.delete(sliceId);
     this.loadedSlices.delete(sliceId);
     this.inFlightHydrations.delete(sliceId);
+    this.sliceTokens.set(sliceId, (this.sliceTokens.get(sliceId) ?? 0) + 1);
     if (!this.worker) return;
     const requestId = this.nextRequestId++;
     await this.send<void>({ type: 'removeSlice', requestId, sliceId }, [], sliceId);
