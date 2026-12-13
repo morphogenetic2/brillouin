@@ -77,6 +77,8 @@ import {
   exportRegionMapPng,
 } from './utils/canvasExports';
 import { focusedElementOwnsKey } from './utils/keyboardTargets';
+import { deriveWorkflow } from './core/workflow';
+import { WorkflowSteps } from './components/WorkflowSteps';
 import { installHoverWheelControls } from './utils/wheelControls';
 import type { AnalyzeSlicePayload } from './worker/protocol';
 import { AnalysisWorkerClient } from './worker/workerClient';
@@ -2375,6 +2377,19 @@ export const App: React.FC = () => {
 
   const selectedMeta = selectedSlice ? sliceMeta.get(selectedSlice.id) : null;
 
+  const selectedWorkflow = useMemo(() => {
+    if (!selectedSlice || !selectedMeta) return null;
+    return deriveWorkflow({
+      mapOnly: selectedMapOnly,
+      frameAutoPlaced: sliceHasUsableBf(selectedSlice) && selectedSlice.detectedFrame === null,
+      flags: selectedMeta.flags,
+      opsCount: selectedSlice.ops.length,
+      fgN: selectedSlice.stats?.foreground.shift.n ?? null,
+      bgN: selectedSlice.stats?.background.shift.n ?? null,
+      reviewed: selectedSlice.reviewed,
+    });
+  }, [selectedSlice, selectedMeta, selectedMapOnly]);
+
   const summaryRows = useMemo(
     () =>
       // Z profiles and the summary table describe the active stack only
@@ -2926,6 +2941,14 @@ export const App: React.FC = () => {
 
         {/* Centre Column: Viewer + Frame / Image Scale / Segmentation */}
         <section className="center-col">
+          <WorkflowSteps
+            summary={selectedWorkflow}
+            disabled={isBusy}
+            onOpenSetup={() => setCenterTab('setup')}
+            onOpenStats={() => setCenterTab('stats')}
+            onAutoOtsu={handleAutoOtsu}
+            onMarkReviewed={handleMarkReviewed}
+          />
           <BFViewer
             bfRgba={selectedSlice?.bfRgba ?? null}
             width={selectedSlice?.width ?? 0}

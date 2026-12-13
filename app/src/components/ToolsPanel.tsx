@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { DEFAULT_SLICE_SETTINGS } from '../core/types';
 import type {
   MaskTarget,
   ObjectPolarity,
@@ -26,6 +27,8 @@ import {
   IconUndo,
   IconWand,
 } from './Icons';
+
+const ADVANCED_OPEN_KEY = 'bma_tools_advanced_open';
 
 interface ToolsPanelProps {
   hasSlice: boolean;
@@ -115,6 +118,30 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
   onApplySettingsToAllUntouched,
 }) => {
   const [minAreaUm2, setMinAreaUm2] = useState(25);
+  const [advancedOpen, setAdvancedOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ADVANCED_OPEN_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleAdvanced = () => {
+    const next = !advancedOpen;
+    setAdvancedOpen(next);
+    try {
+      localStorage.setItem(ADVANCED_OPEN_KEY, next ? '1' : '0');
+    } catch {
+      // storage unavailable: keep the in-memory state only
+    }
+  };
+  // Hidden settings must not silently change results: flag non-defaults on the collapsed header
+  const advancedModified =
+    hasSlice &&
+    (settings.maskDownsampleMode !== DEFAULT_SLICE_SETTINGS.maskDownsampleMode ||
+      settings.cutoff !== DEFAULT_SLICE_SETTINGS.cutoff ||
+      settings.bandFgCells !== DEFAULT_SLICE_SETTINGS.bandFgCells ||
+      settings.bandBgCells !== DEFAULT_SLICE_SETTINGS.bandBgCells ||
+      settings.excludeOuterRing !== DEFAULT_SLICE_SETTINGS.excludeOuterRing);
   const dis = disabled || !hasSlice;
 
   const cellUm =
@@ -385,174 +412,198 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
           </button>
         </div>
 
-        <div className="btn-row">
-          <input
-            type="number"
-            min={1}
-            step={5}
-            aria-label="Remove small min area um2"
-            value={minAreaUm2}
-            disabled={dis || pxPerMm === null}
-            onChange={(e) => setMinAreaUm2(Math.max(0, Number(e.target.value)))}
-            style={{ width: 72 }}
-          />
-          <span className="muted">µm²</span>
-          <button
-            type="button"
-            className="small"
-            style={{ flex: 1 }}
-            disabled={dis || pxPerMm === null || minAreaUm2 <= 0}
-            onClick={() => onRemoveSmall(minAreaUm2)}
-          >
-            <IconFilterSmall size={13} /> Remove small
-          </button>
-          <HelpTip title="Remove Small Objects">
-            Deletes isolated foreground islands smaller than the given physical area in µm²
-            (requires a valid <span className="mono">px/mm</span> image scale). Useful for cleaning
-            up dust specks after thresholding.
-          </HelpTip>
-        </div>
 
         <div className="divider" />
 
-        <div className="panel-title" style={{ marginBottom: 2 }}>
-          <span className="title-with-help">
-            Grid Preview &amp; Bands
-            <HelpTip title="Mask-to-Grid Projection Modes">
-              <strong>Direct:</strong> Assigns a scan cell to Foreground or Background when the
-              fraction of masked pixels inside that cell is &ge; the Feather slider.
-              <br />
-              <strong>Bilinear:</strong> Downsamples the binary FG/BG masks (0 / 255) to the map
-              grid via bilinear averaging—only pure <span className="mono">255</span> cells are
-              selected, while aliased edge cells (<span className="mono">1–254</span>) remain
-              unselected.
-            </HelpTip>
-          </span>
-        </div>
+        <button
+          type="button"
+          className="advanced-toggle"
+          aria-expanded={advancedOpen}
+          title="Mask clean-up, grid projection, feather and FG/BG bands"
+          onClick={toggleAdvanced}
+        >
+          <span className="stack-chevron">{advancedOpen ? '▾' : '▸'}</span>
+          <span>Advanced</span>
+          {advancedModified && (
+            <span
+              className="advanced-badge"
+              title="Settings differ from the defaults (Direct, Feather 50%, bands 0, border kept)"
+            >
+              modified
+            </span>
+          )}
+        </button>
 
-        <div className="segmented" role="group" aria-label="Mask to grid mode">
-          <button
-            type="button"
-            className={settings.maskDownsampleMode === 'coverage' ? 'active' : ''}
-            disabled={dis}
-            title="Classify each cell by fractional mask coverage vs Feather slider"
-            onClick={() => onChangeSettings({ maskDownsampleMode: 'coverage' })}
-          >
-            Direct
-          </button>
-          <button
-            type="button"
-            className={settings.maskDownsampleMode === 'fiji-bilinear' ? 'active' : ''}
-            disabled={dis}
-            title="Bilinear downsample to map size (8-bit): pure 255 = selected FG/BG, 0–254 = unselected"
-            onClick={() => onChangeSettings({ maskDownsampleMode: 'fiji-bilinear' })}
-          >
-            Bilinear
-          </button>
-        </div>
-
-        {settings.maskDownsampleMode === 'fiji-bilinear' ? (
-          <div
-            className="muted"
-            style={{
-              fontSize: 11,
-              background: 'var(--bg-input)',
-              border: '1px solid var(--border)',
-              borderRadius: 5,
-              padding: '5px 8px',
-              lineHeight: 1.35,
-            }}
-          >
-            Bilinear downsample (8-bit): pure <span className="mono">255</span> → FG / BG ·{' '}
-            <span className="mono">0–254</span> → Unselected
-          </div>
-        ) : (
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-              <span className="muted">Feather</span>
-              <span className="mono">{Math.round(settings.cutoff * 100)}%</span>
+        {advancedOpen && (
+          <div className="advanced-body">
+            <div className="btn-row">
+              <input
+                type="number"
+                min={1}
+                step={5}
+                aria-label="Remove small min area um2"
+                value={minAreaUm2}
+                disabled={dis || pxPerMm === null}
+                onChange={(e) => setMinAreaUm2(Math.max(0, Number(e.target.value)))}
+                style={{ width: 72 }}
+              />
+              <span className="muted">µm²</span>
+              <button
+                type="button"
+                className="small"
+                style={{ flex: 1 }}
+                disabled={dis || pxPerMm === null || minAreaUm2 <= 0}
+                onClick={() => onRemoveSmall(minAreaUm2)}
+              >
+                <IconFilterSmall size={13} /> Remove small
+              </button>
+              <HelpTip title="Remove Small Objects">
+                Deletes isolated foreground islands smaller than the given physical area in µm²
+                (requires a valid <span className="mono">px/mm</span> image scale). Useful for cleaning
+                up dust specks after thresholding.
+              </HelpTip>
             </div>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={Math.round(settings.cutoff * 100)}
-              disabled={dis}
-              onChange={(e) => onChangeSettings({ cutoff: Number(e.target.value) / 100 })}
-            />
+
+            <div className="panel-title" style={{ marginBottom: 2 }}>
+              <span className="title-with-help">
+                Grid Preview &amp; Bands
+                <HelpTip title="Mask-to-Grid Projection Modes">
+                  <strong>Direct:</strong> Assigns a scan cell to Foreground or Background when the
+                  fraction of masked pixels inside that cell is &ge; the Feather slider.
+                  <br />
+                  <strong>Bilinear:</strong> Downsamples the binary FG/BG masks (0 / 255) to the map
+                  grid via bilinear averaging—only pure <span className="mono">255</span> cells are
+                  selected, while aliased edge cells (<span className="mono">1–254</span>) remain
+                  unselected.
+                </HelpTip>
+              </span>
+            </div>
+
+            <div className="segmented" role="group" aria-label="Mask to grid mode">
+              <button
+                type="button"
+                className={settings.maskDownsampleMode === 'coverage' ? 'active' : ''}
+                disabled={dis}
+                title="Classify each cell by fractional mask coverage vs Feather slider"
+                onClick={() => onChangeSettings({ maskDownsampleMode: 'coverage' })}
+              >
+                Direct
+              </button>
+              <button
+                type="button"
+                className={settings.maskDownsampleMode === 'fiji-bilinear' ? 'active' : ''}
+                disabled={dis}
+                title="Bilinear downsample to map size (8-bit): pure 255 = selected FG/BG, 0–254 = unselected"
+                onClick={() => onChangeSettings({ maskDownsampleMode: 'fiji-bilinear' })}
+              >
+                Bilinear
+              </button>
+            </div>
+
+            {settings.maskDownsampleMode === 'fiji-bilinear' ? (
+              <div
+                className="muted"
+                style={{
+                  fontSize: 11,
+                  background: 'var(--bg-input)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 5,
+                  padding: '5px 8px',
+                  lineHeight: 1.35,
+                }}
+              >
+                Bilinear downsample (8-bit): pure <span className="mono">255</span> → FG / BG ·{' '}
+                <span className="mono">0–254</span> → Unselected
+              </div>
+            ) : (
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                  <span className="muted">Feather</span>
+                  <span className="mono">{Math.round(settings.cutoff * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(settings.cutoff * 100)}
+                  disabled={dis}
+                  onChange={(e) => onChangeSettings({ cutoff: Number(e.target.value) / 100 })}
+                />
+              </div>
+            )}
+
+            <div className="frame-row">
+              <span className="muted title-with-help">
+                FG band (cells)
+                <HelpTip title="FG & BG Expansion Bands">
+                  Reversibly expands the Foreground or Background selection outward by <em>k</em> grid
+                  steps (into unselected cells and across touching FG/BG borders). Resetting back to{' '}
+                  <span className="mono">0</span> restores the exact starting selection.
+                </HelpTip>
+              </span>
+              <div className="btn-row">
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  aria-label="Foreground band cells"
+                  value={settings.bandFgCells}
+                  disabled={dis}
+                  onChange={(e) => {
+                    const raw = Number(e.target.value);
+                    const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(50, Math.floor(raw))) : 0;
+                    onChangeSettings({ bandFgCells: clamped });
+                  }}
+                  style={{ width: 56 }}
+                />
+                {cellUm !== null && (
+                  <span className="mono muted" style={{ width: 54, textAlign: 'right' }}>
+                    {(settings.bandFgCells * cellUm).toFixed(1)} µm
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="frame-row">
+              <span className="muted">BG band (cells)</span>
+              <div className="btn-row">
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  aria-label="Background band cells"
+                  value={settings.bandBgCells}
+                  disabled={dis}
+                  onChange={(e) => {
+                    const raw = Number(e.target.value);
+                    const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(50, Math.floor(raw))) : 0;
+                    onChangeSettings({ bandBgCells: clamped });
+                  }}
+                  style={{ width: 56 }}
+                />
+                {cellUm !== null && (
+                  <span className="mono muted" style={{ width: 54, textAlign: 'right' }}>
+                    {(settings.bandBgCells * cellUm).toFixed(1)} µm
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={settings.excludeOuterRing}
+                disabled={dis}
+                onChange={(e) => onChangeSettings({ excludeOuterRing: e.target.checked })}
+              />
+              Exclude external border
+            </label>
+
+            <button type="button" className="small" disabled={dis} onClick={onApplySettingsToAllUntouched}>
+              Apply settings to all untouched slices
+            </button>
           </div>
         )}
-
-        <div className="frame-row">
-          <span className="muted title-with-help">
-            FG band (cells)
-            <HelpTip title="FG & BG Expansion Bands">
-              Reversibly expands the Foreground or Background selection outward by <em>k</em> grid
-              steps (into unselected cells and across touching FG/BG borders). Resetting back to{' '}
-              <span className="mono">0</span> restores the exact starting selection.
-            </HelpTip>
-          </span>
-          <div className="btn-row">
-            <input
-              type="number"
-              min={0}
-              max={50}
-              aria-label="Foreground band cells"
-              value={settings.bandFgCells}
-              disabled={dis}
-              onChange={(e) => {
-                const raw = Number(e.target.value);
-                const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(50, Math.floor(raw))) : 0;
-                onChangeSettings({ bandFgCells: clamped });
-              }}
-              style={{ width: 56 }}
-            />
-            {cellUm !== null && (
-              <span className="mono muted" style={{ width: 54, textAlign: 'right' }}>
-                {(settings.bandFgCells * cellUm).toFixed(1)} µm
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="frame-row">
-          <span className="muted">BG band (cells)</span>
-          <div className="btn-row">
-            <input
-              type="number"
-              min={0}
-              max={50}
-              aria-label="Background band cells"
-              value={settings.bandBgCells}
-              disabled={dis}
-              onChange={(e) => {
-                const raw = Number(e.target.value);
-                const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(50, Math.floor(raw))) : 0;
-                onChangeSettings({ bandBgCells: clamped });
-              }}
-              style={{ width: 56 }}
-            />
-            {cellUm !== null && (
-              <span className="mono muted" style={{ width: 54, textAlign: 'right' }}>
-                {(settings.bandBgCells * cellUm).toFixed(1)} µm
-              </span>
-            )}
-          </div>
-        </div>
-
-        <label className="check-row">
-          <input
-            type="checkbox"
-            checked={settings.excludeOuterRing}
-            disabled={dis}
-            onChange={(e) => onChangeSettings({ excludeOuterRing: e.target.checked })}
-          />
-          Exclude external border
-        </label>
-
-        <button type="button" className="small" disabled={dis} onClick={onApplySettingsToAllUntouched}>
-          Apply settings to all untouched slices
-        </button>
 
         <div className="divider" />
 
