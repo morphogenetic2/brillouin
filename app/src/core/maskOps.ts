@@ -2,9 +2,11 @@ import type {
   CropRect,
   GridGeometry,
   MaskOp,
+  BaseRegion,
   MaskTarget,
   ObjectPolarity,
   OpGridSpace,
+  PaintTarget,
   ParameterKey,
   Point,
   ThresholdSource,
@@ -653,84 +655,69 @@ function hasAnySetBit(mask: Uint8Array): boolean {
   return false;
 }
 
+/** Pixel label used by the bucket tool: 0 unselected, 1 FG, 2 BG, 3 excluded. */
+type PixelLabel = 0 | 1 | 2 | 3;
+
 /**
- * Iterative 4-connected scanline flood fill over the 3-state label field
- * (0 = unselected, 1 = foreground, 2 = background). Replaces only the contiguous
- * region matching the clicked seed pixel's label, stopping at borders and [minX..maxX]x[minY..maxY].
+ * 4-connected scanline flood fill over the label field (excluded > FG > BG > unselected).
+ * Collects the contiguous region sharing the seed pixel's label inside [minX..maxX]x[minY..maxY]
+ * and hands every pixel of it to `assign`. Returns the seed label, or null if the seed is outside.
  */
-function applyFloodFill(
-  fgMask: Uint8Array,
-  bgMask: Uint8Array,
+function floodRegion(
+  labelAt: (idx: number) => PixelLabel,
   width: number,
   height: number,
   seedX: number,
   seedY: number,
-  targetLabel: 0 | 1 | 2,
   minX: number,
   minY: number,
   maxX: number,
   maxY: number,
-): void {
+  assign: (idx: number) => void,
+): PixelLabel | null {
   const sx = Math.floor(seedX);
   const sy = Math.floor(seedY);
-  if (sx < minX || sx > maxX || sy < minY || sy > maxY) return;
-  if (width <= 0 || height <= 0) return;
+  if (sx < minX || sx > maxX || sy < minY || sy > maxY) return null;
+  if (width <= 0 || height <= 0) return null;
 
-  const getLabel = (idx: number): 0 | 1 | 2 =>
-    fgMask[idx] === 1 ? 1 : bgMask[idx] === 1 ? 2 : 0;
-
-  const seedLabel = getLabel(sy * width + sx);
-  if (seedLabel === targetLabel) return;
-
-  const newFg: 0 | 1 = targetLabel === 1 ? 1 : 0;
-  const newBg: 0 | 1 = targetLabel === 2 ? 1 : 0;
+  const seedLabel = labelAt(sy * width + sx);
+  const visited = new Uint8Array(width * height);
+  const matches = (idx: number) => visited[idx] === 0 && labelAt(idx) === seedLabel;
+  const region: number[] = [];
 
   const stack: number[] = [sx, sy];
   while (stack.length > 0) {
     const y = stack.pop()!;
     const x = stack.pop()!;
     const rowOff = y * width;
-    if (getLabel(rowOff + x) !== seedLabel) continue;
+    if (!matches(rowOff + x)) continue;
 
     let xL = x;
-    while (xL > minX && getLabel(rowOff + xL - 1) === seedLabel) {
-      xL--;
-    }
+    while (xL > minX && matches(rowOff + xL - 1)) xL--;
     let xR = x;
-    while (xR < maxX && getLabel(rowOff + xR + 1) === seedLabel) {
-      xR++;
-    }
+    while (xR < maxX && matches(rowOff + xR + 1)) xR++;
 
     let aboveInRun = false;
     let belowInRun = false;
-    const aboveOff = (y - 1) * width;
-    const belowOff = (y + 1) * width;
-
     for (let cx = xL; cx <= xR; cx++) {
       const idx = rowOff + cx;
-      fgMask[idx] = newFg;
-      bgMask[idx] = newBg;
-
+      visited[idx] = 1;
+      region.push(idx);
       if (y > minY) {
-        const matchAbove = getLabel(aboveOff + cx) === seedLabel;
-        if (matchAbove && !aboveInRun) {
-          stack.push(cx, y - 1);
-          aboveInRun = true;
-        } else if (!matchAbove) {
-          aboveInRun = false;
-        }
+        const m = matches(idx - width);
+        if (m && !aboveInRun) stack.push(cx, y - 1);
+        aboveInRun = m;
       }
       if (y < maxY) {
-        const matchBelow = getLabel(belowOff + cx) === seedLabel;
-        if (matchBelow && !belowInRun) {
-          stack.push(cx, y + 1);
-          belowInRun = true;
-        } else if (!matchBelow) {
-          belowInRun = false;
-        }
+        const m = matches(idx + width);
+        if (m && !belowInRun) stack.push(cx, y + 1);
+        belowInRun = m;
       }
     }
   }
+
+  for (const idx of region) assign(idx);
+  return seedLabel;
 }
 
 export interface ReplayedMasks {
@@ -739,10 +726,25 @@ export interface ReplayedMasks {
   hasBackgroundMask: boolean;
 }
 
+/** Base region of an op log: the last reset op wins; logs without one start as Background. */
+export function getBaseRegion(ops: readonly MaskOp[]): BaseRegion {
+  for (let i = ops.length - 1; i >= 0; i--) {
+    const op = ops[i]!;
+    if (op.type === 'reset') return op.base;
+  }
+  return 'background';
+}
+
 /**
- * Deterministically replays an ordered MaskOp log on a grayscale BF image,
- * producing mutually exclusive foreground and background binary masks.
- * Unassigned pixels remain 0 in both masks (unselected).
+ * Deterministically replays an ordered MaskOp log on a grayscale BF image, producing mutually
+ * exclusive foreground and background binary masks (pixels in neither are unselected).
+ *
+ * Model:
+ * - Every pixel starts as Background (or unselected after a `reset` to 'unselected', the manual
+ *   FG/BG mode). Thresholds assign Foreground and return the rest to Background.
+ * - Paint ops assign FG / BG; erasing (value 0) returns pixels to the base.
+ * - Exclude is a separate, persistent layer applied last: thresholds never touch it, painting
+ *   FG / BG or erasing over it removes it, and erasing with the Exclude target only un-excludes.
  */
 export function replayMaskOps(
   gray: Uint8Array,
@@ -754,8 +756,12 @@ export function replayMaskOps(
 ): ReplayedMasks {
   const total = width * height;
   const fgMask = new Uint8Array(total);
-  const bgMask = new Uint8Array(total);
-  let hasBackgroundMask = false;
+  const bgMask = new Uint8Array(total).fill(1);
+  const exMask = new Uint8Array(total);
+  let base: BaseRegion = 'background';
+  let hasBackgroundMask = true;
+  let hasExclusion = false;
+  const baseBg = (): 0 | 1 => (base === 'background' ? 1 : 0);
 
   const targetMapOnly = Boolean(mapCtx?.mapOnly);
   const dstSpace: OpGridSpace | null = mapCtx
@@ -776,15 +782,49 @@ export function replayMaskOps(
     return { src, dst: dstSpace, scale: dstSpace.cellStep / src.cellStep };
   };
 
+  /** Applies one paint op through `draw(mask, value)`, which rasterizes the op's shape. */
+  const paint = (
+    draw: (mask: Uint8Array, value: 0 | 1) => void,
+    value: 0 | 1,
+    target: PaintTarget,
+  ) => {
+    if (target === 'exclude') {
+      draw(exMask, value);
+      if (value === 1) hasExclusion = true;
+      return;
+    }
+    if (hasExclusion) draw(exMask, 0);
+    if (value === 0) {
+      draw(fgMask, 0);
+      draw(bgMask, baseBg());
+    } else if (target === 'background') {
+      draw(bgMask, 1);
+      draw(fgMask, 0);
+      hasBackgroundMask = true;
+    } else {
+      draw(fgMask, 1);
+      draw(bgMask, 0);
+    }
+  };
+
   for (const op of ops) {
     switch (op.type) {
+      case 'reset': {
+        base = op.base;
+        fgMask.fill(0);
+        bgMask.fill(baseBg());
+        exMask.fill(0);
+        hasExclusion = false;
+        hasBackgroundMask = base === 'background';
+        break;
+      }
       case 'threshold': {
         const t = op.threshold;
         const isBg = op.target === 'background';
         const dstMask = isBg ? bgMask : fgMask;
         const otherMask = isBg ? fgMask : bgMask;
-        // Once the opposite class has already been assigned, keep it dynamically synced
-        // to the complement of the threshold so old pixels don't stay stuck.
+        // Once the opposite class has already been assigned (always, on a Background base), keep
+        // it synced to the complement of the threshold so old pixels don't stay stuck.
         const fillOther = hasAnySetBit(otherMask);
         if (isBg || fillOther) hasBackgroundMask = true;
         if (targetMapOnly) {
@@ -891,51 +931,29 @@ export function replayMaskOps(
         const remap = resolveOpGeometry(op.space);
         const pts = remap ? remapPointsBetweenSpaces(op.points, remap.src, remap.dst) : op.points;
         const rad = remap ? Math.max(0.5, op.radius * remap.scale) : op.radius;
-        if (op.value === 0) {
-          // Erasing clears selection from both FG and BG so erased pixels become unselected
-          applyStroke(fgMask, width, height, pts, rad, 0);
-          if (hasBackgroundMask) {
-            applyStroke(bgMask, width, height, pts, rad, 0);
-          }
-        } else if (op.target === 'background') {
-          hasBackgroundMask = true;
-          applyStroke(bgMask, width, height, pts, rad, 1);
-          applyStroke(fgMask, width, height, pts, rad, 0);
-        } else {
-          applyStroke(fgMask, width, height, pts, rad, 1);
-          if (hasBackgroundMask) {
-            applyStroke(bgMask, width, height, pts, rad, 0);
-          }
-        }
+        paint(
+          (mask, value) => applyStroke(mask, width, height, pts, rad, value),
+          op.value,
+          op.target ?? 'foreground',
+        );
         break;
       }
       case 'polygon':
       case 'lasso': {
         const remap = resolveOpGeometry(op.space);
         const pts = remap ? remapPointsBetweenSpaces(op.points, remap.src, remap.dst) : op.points;
-        if (op.value === 0) {
-          applyPolygon(fgMask, width, height, pts, 0);
-          if (hasBackgroundMask) {
-            applyPolygon(bgMask, width, height, pts, 0);
-          }
-        } else if (op.target === 'background') {
-          hasBackgroundMask = true;
-          applyPolygon(bgMask, width, height, pts, 1);
-          applyPolygon(fgMask, width, height, pts, 0);
-        } else {
-          applyPolygon(fgMask, width, height, pts, 1);
-          if (hasBackgroundMask) {
-            applyPolygon(bgMask, width, height, pts, 0);
-          }
-        }
+        paint(
+          (mask, value) => applyPolygon(mask, width, height, pts, value),
+          op.value,
+          op.target ?? 'foreground',
+        );
         break;
       }
       case 'invert': {
         // Swap Foreground <-> Background labels on assigned pixels, leaving unselected untouched
         for (let i = 0; i < total; i++) {
           const prevFg = fgMask[i]!;
-          const prevBg = bgMask[i]!;
-          fgMask[i] = prevBg;
+          fgMask[i] = bgMask[i]!;
           bgMask[i] = prevFg;
         }
         hasBackgroundMask = true;
@@ -945,21 +963,26 @@ export function replayMaskOps(
         const isBg = op.target === 'background';
         const dstMask = isBg ? bgMask : fgMask;
         const otherMask = isBg ? fgMask : bgMask;
+        const before = dstMask.slice();
         applyFillHoles(dstMask, width, height);
+        // On a Background base, filled Foreground holes take over the (default) Background there;
+        // otherwise explicitly assigned pixels of the other class are kept.
+        const takeOver = !isBg && base === 'background';
         for (let i = 0; i < total; i++) {
-          if (otherMask[i] === 1) dstMask[i] = 0;
+          if (before[i] === 1 || dstMask[i] === 0) continue;
+          if (takeOver) otherMask[i] = 0;
+          else if (otherMask[i] === 1) dstMask[i] = 0;
         }
         break;
       }
       case 'fillUnselected': {
+        // Bucket targets and "erase" with the Exclude target relabel only the clicked region
+        const target: PaintTarget = op.target ?? 'foreground';
         if (op.seed) {
           const remap = resolveOpGeometry(op.space);
           const seed = remap
             ? remapPointsBetweenSpaces([op.seed], remap.src, remap.dst)[0]!
             : op.seed;
-          const targetLabel: 0 | 1 | 2 =
-            op.value === 0 ? 0 : op.target === 'background' ? 2 : 1;
-          if (targetLabel === 2) hasBackgroundMask = true;
 
           // In synthetic map-only / compact scan mask spaces, the outer 1px border is a hidden
           // frame margin around the visible scan area; keep flood fill watertight inside [1..w-2].
@@ -974,16 +997,53 @@ export function replayMaskOps(
           const maxX = hasSyntheticBorder ? width - 2 : width - 1;
           const maxY = hasSyntheticBorder ? height - 2 : height - 1;
 
-          applyFloodFill(fgMask, bgMask, width, height, seed.x, seed.y, targetLabel, minX, minY, maxX, maxY);
+          const labelAt = (idx: number): PixelLabel =>
+            exMask[idx] === 1 ? 3 : fgMask[idx] === 1 ? 1 : bgMask[idx] === 1 ? 2 : 0;
+          const erase = op.value === 0;
+          // Label the region will end up with (null = un-exclude, keeping what lies underneath)
+          const resultLabel: PixelLabel | null = erase
+            ? target === 'exclude'
+              ? null
+              : base === 'background'
+                ? 2
+                : 0
+            : target === 'exclude'
+              ? 3
+              : target === 'background'
+                ? 2
+                : 1;
+          const seedIdx = Math.floor(seed.y) * width + Math.floor(seed.x);
+          const inBounds =
+            seed.x >= minX && seed.x < maxX + 1 && seed.y >= minY && seed.y < maxY + 1;
+          if (!inBounds) break;
+          const seedLabel = labelAt(seedIdx);
+          if (resultLabel === null ? seedLabel !== 3 : seedLabel === resultLabel) break;
+
+          floodRegion(labelAt, width, height, seed.x, seed.y, minX, minY, maxX, maxY, (idx) => {
+            if (resultLabel === null) {
+              exMask[idx] = 0;
+              return;
+            }
+            if (resultLabel === 3) {
+              exMask[idx] = 1;
+              return;
+            }
+            exMask[idx] = 0;
+            fgMask[idx] = resultLabel === 1 ? 1 : 0;
+            bgMask[idx] = resultLabel === 2 ? 1 : 0;
+          });
+          if (resultLabel === 3) hasExclusion = true;
+          if (resultLabel === 2) hasBackgroundMask = true;
           break;
         }
-        // Global fill-all-unselected (used by Batch Otsu, 3D Apply-to-2D, and legacy sessions)
-        const isBg = op.target === 'background';
+        // Global fill of every unselected pixel (manual mode "Fill rest", Batch / 3D apply)
+        if (target === 'exclude') break;
+        const isBg = target === 'background';
         const dstMask = isBg ? bgMask : fgMask;
         const otherMask = isBg ? fgMask : bgMask;
         if (isBg) hasBackgroundMask = true;
         for (let i = 0; i < total; i++) {
-          if (otherMask[i] === 0 && dstMask[i] === 0) {
+          if (otherMask[i] === 0 && dstMask[i] === 0 && exMask[i] === 0) {
             dstMask[i] = 1;
           }
         }
@@ -993,24 +1053,33 @@ export function replayMaskOps(
         if (pxPerMm !== null && pxPerMm > 0 && op.minAreaUm2 > 0) {
           const pxPerUm = pxPerMm / 1000;
           const minPixels = op.minAreaUm2 * pxPerUm * pxPerUm;
-          const dstMask = op.target === 'background' ? bgMask : fgMask;
+          const isBg = op.target === 'background';
+          const dstMask = isBg ? bgMask : fgMask;
+          const before = isBg ? null : fgMask.slice();
           applyRemoveSmall(dstMask, width, height, minPixels);
+          // Removed Foreground specks return to the base (Background by default)
+          if (before && base === 'background') {
+            for (let i = 0; i < total; i++) {
+              if (before[i] === 1 && fgMask[i] === 0) bgMask[i] = 1;
+            }
+          }
         }
         break;
       }
     }
   }
 
-  // Re-check if backgroundMask still has any 1s after erasures / overwrites
-  if (hasBackgroundMask) {
-    hasBackgroundMask = false;
+  if (hasExclusion) {
     for (let i = 0; i < total; i++) {
-      if (bgMask[i] === 1) {
-        hasBackgroundMask = true;
-        break;
+      if (exMask[i] === 1) {
+        fgMask[i] = 0;
+        bgMask[i] = 0;
       }
     }
   }
+
+  // Re-check if backgroundMask still has any 1s after erasures / overwrites / exclusions
+  if (hasBackgroundMask) hasBackgroundMask = hasAnySetBit(bgMask);
 
   return { foregroundMask: fgMask, backgroundMask: bgMask, hasBackgroundMask };
 }

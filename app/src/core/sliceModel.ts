@@ -82,6 +82,14 @@ export function sliceHasUsableBf(slice: {
   return slice.hasBfImage && !(slice.detectedFrame === null && slice.isDarkBfImage);
 }
 
+/** Display text for slice status pills (CSS classes keep the SliceStatus value). */
+export const SLICE_STATUS_LABEL: Record<SliceStatus, string> = {
+  unselected: 'not segmented',
+  auto: 'to review',
+  reviewed: 'reviewed',
+  flagged: 'flagged',
+};
+
 export function deriveFlagsAndStatus(
   slice: SliceRecord,
   mapOnly: boolean,

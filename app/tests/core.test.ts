@@ -81,6 +81,9 @@ import {
 } from '../src/core/voxel3d';
 import { computeSteppedNumber, computeSteppedSelectIndex } from '../src/utils/wheelControls';
 
+/** Manual FG/BG mode ('Start empty'): replays an op log on an unselected base. */
+const manual = (ops: MaskOp[]): MaskOp[] => [{ type: 'reset', base: 'unselected' }, ...ops];
+
 describe('parsers', () => {
   it('parses acquisition folder timestamps and numeric suffixes', () => {
     const a = parseFolderTimestamp('30-10-2025_15-29-43');
@@ -233,7 +236,7 @@ describe('maskOps', () => {
       gray,
       10,
       10,
-      [{ type: 'stroke', points: [{ x: 5, y: 5 }], radius: 2, value: 1, target: 'background' }],
+      manual([{ type: 'stroke', points: [{ x: 5, y: 5 }], radius: 2, value: 1, target: 'background' }]),
       null,
     );
     expect(res.hasBackgroundMask).toBe(true);
@@ -245,10 +248,10 @@ describe('maskOps', () => {
       gray,
       10,
       10,
-      [
+      manual([
         { type: 'stroke', points: [{ x: 5, y: 5 }], radius: 2, value: 1, target: 'background' },
         { type: 'stroke', points: [{ x: 5, y: 5 }], radius: 2, value: 1, target: 'foreground' },
-      ],
+      ]),
       null,
     );
     expect(resOverwrite.foregroundMask[5 * 10 + 5]).toBe(1);
@@ -819,14 +822,14 @@ describe('bugfix regressions', () => {
       gray,
       w,
       h,
-      [bgStroke, { type: 'threshold', threshold: 100, object: 'dark' }],
+      manual([bgStroke, { type: 'threshold', threshold: 100, object: 'dark' }]),
       null,
     );
     expect(afterThresh.foregroundMask[5 * w + 5]).toBe(1);
     expect(afterThresh.backgroundMask[5 * w + 5]).toBe(0);
 
     // Inverting swaps FG <-> BG labels while leaving unselected pixels untouched
-    const afterInvertBgOnly = replayMaskOps(gray, w, h, [bgStroke, { type: 'invert' }], null);
+    const afterInvertBgOnly = replayMaskOps(gray, w, h, manual([bgStroke, { type: 'invert' }]), null);
     expect(afterInvertBgOnly.foregroundMask[5 * w + 5]).toBe(1);
     expect(afterInvertBgOnly.backgroundMask[5 * w + 5]).toBe(0);
     expect(afterInvertBgOnly.foregroundMask[0]).toBe(0);
@@ -840,14 +843,14 @@ describe('bugfix regressions', () => {
       value: 1,
       target: 'foreground',
     };
-    const afterInvertFgOnly = replayMaskOps(gray, w, h, [fgStroke, { type: 'invert' }], null);
+    const afterInvertFgOnly = replayMaskOps(gray, w, h, manual([fgStroke, { type: 'invert' }]), null);
     expect(afterInvertFgOnly.backgroundMask[1 * w + 1]).toBe(1);
     expect(afterInvertFgOnly.foregroundMask[1 * w + 1]).toBe(0);
     expect(afterInvertFgOnly.foregroundMask[9 * w + 9]).toBe(0);
     expect(afterInvertFgOnly.backgroundMask[9 * w + 9]).toBe(0);
     expect(afterInvertFgOnly.hasBackgroundMask).toBe(true);
 
-    const afterInvertBoth = replayMaskOps(gray, w, h, [fgStroke, bgStroke, { type: 'invert' }], null);
+    const afterInvertBoth = replayMaskOps(gray, w, h, manual([fgStroke, bgStroke, { type: 'invert' }]), null);
     expect(afterInvertBoth.backgroundMask[1 * w + 1]).toBe(1);
     expect(afterInvertBoth.foregroundMask[1 * w + 1]).toBe(0);
     expect(afterInvertBoth.foregroundMask[5 * w + 5]).toBe(1);
@@ -861,7 +864,7 @@ describe('bugfix regressions', () => {
       gray,
       w,
       h,
-      [bgStroke, { type: 'stroke', points: [{ x: 5, y: 5 }], radius: 2, value: 0 }],
+      manual([bgStroke, { type: 'stroke', points: [{ x: 5, y: 5 }], radius: 2, value: 0 }]),
       null,
     );
     expect(afterErase.backgroundMask[5 * w + 5]).toBe(0);
@@ -1618,7 +1621,7 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
     }
 
     // Without prior BG, thresholding FG leaves non-matching pixels unselected
-    const fgOnly = replayMaskOps(gray, w, h, [{ type: 'threshold', threshold: 100, object: 'dark' }], null);
+    const fgOnly = replayMaskOps(gray, w, h, manual([{ type: 'threshold', threshold: 100, object: 'dark' }]), null);
     expect(fgOnly.hasBackgroundMask).toBe(false);
     expect(fgOnly.foregroundMask[0]).toBe(1);
     expect(fgOnly.backgroundMask[3]).toBe(0);
@@ -1629,7 +1632,7 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
       gray,
       w,
       h,
-      [bgSeed, { type: 'threshold', threshold: 100, object: 'dark' }],
+      manual([bgSeed, { type: 'threshold', threshold: 100, object: 'dark' }]),
       null,
     );
     expect(bfSynced.hasBackgroundMask).toBe(true);
@@ -1658,7 +1661,7 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
       mGray,
       mw,
       mh,
-      [{ type: 'mapThreshold', param: 'shift', threshold: 6.25, object: 'bright' }],
+      manual([{ type: 'mapThreshold', param: 'shift', threshold: 6.25, object: 'bright' }]),
       null,
       { geom, maps },
     );
@@ -1671,7 +1674,7 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
       mGray,
       mw,
       mh,
-      [bgSeed, { type: 'mapThreshold', param: 'shift', threshold: 6.25, object: 'bright' }],
+      manual([bgSeed, { type: 'mapThreshold', param: 'shift', threshold: 6.25, object: 'bright' }]),
       null,
       { geom, maps },
     );
@@ -1694,7 +1697,7 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
       mGray,
       mw,
       mh,
-      [fgSeed, { type: 'mapThreshold', param: 'shift', threshold: 6.25, object: 'dark', target: 'background' }],
+      manual([fgSeed, { type: 'mapThreshold', param: 'shift', threshold: 6.25, object: 'dark', target: 'background' }]),
       null,
       { geom, maps },
     );
@@ -1722,7 +1725,7 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
       gray,
       w,
       h,
-      [...ringStrokes, { type: 'fillUnselected', seed: { x: 4.5, y: 4.5 } }],
+      manual([...ringStrokes, { type: 'fillUnselected', seed: { x: 4.5, y: 4.5 } }]),
       null,
     );
     expect(fillInsideFg.foregroundMask[4 * w + 4]).toBe(1); // interior filled FG
@@ -1734,7 +1737,7 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
       gray,
       w,
       h,
-      [...ringStrokes, { type: 'fillUnselected', target: 'background', seed: { x: 4.5, y: 4.5 } }],
+      manual([...ringStrokes, { type: 'fillUnselected', target: 'background', seed: { x: 4.5, y: 4.5 } }]),
       null,
     );
     expect(fillInsideBg.backgroundMask[4 * w + 4]).toBe(1); // interior filled BG
@@ -1746,7 +1749,7 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
       gray,
       w,
       h,
-      [...ringStrokes, { type: 'fillUnselected', target: 'background', seed: { x: 0.5, y: 0.5 } }],
+      manual([...ringStrokes, { type: 'fillUnselected', target: 'background', seed: { x: 0.5, y: 0.5 } }]),
       null,
     );
     expect(fillOutsideBg.backgroundMask[0 * w + 0]).toBe(1); // exterior filled BG
@@ -1758,7 +1761,7 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
       gray,
       w,
       h,
-      [...ringStrokes, { type: 'fillUnselected', target: 'background', seed: { x: 2.5, y: 2.5 } }],
+      manual([...ringStrokes, { type: 'fillUnselected', target: 'background', seed: { x: 2.5, y: 2.5 } }]),
       null,
     );
     expect(recolorRing.backgroundMask[2 * w + 2]).toBe(1);
@@ -1771,7 +1774,7 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
       gray,
       w,
       h,
-      [...ringStrokes, { type: 'fillUnselected', value: 0, seed: { x: 2.5, y: 2.5 } }],
+      manual([...ringStrokes, { type: 'fillUnselected', value: 0, seed: { x: 2.5, y: 2.5 } }]),
       null,
     );
     expect(eraseRing.foregroundMask[2 * w + 2]).toBe(0);
@@ -1806,7 +1809,7 @@ describe('spectrum export encoders (BMP, TIFF, SVG)', () => {
       new Uint8Array(mapSpace.width * mapSpace.height),
       mapSpace.width,
       mapSpace.height,
-      wallOps,
+      manual(wallOps),
       null,
       { geom: mapGeom, maps: dummyMaps, mapOnly: true },
     );

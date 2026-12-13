@@ -10,7 +10,7 @@ import {
   type ColormapName,
   type FrameRect,
   type GridGeometry,
-  type MaskTarget,
+  type PaintTarget,
   type ParameterKey,
   type Point,
   type RegionCodeValue,
@@ -36,6 +36,9 @@ function makeBucketCursor(dropHex: string): string {
 
 const BUCKET_CURSOR_FG = makeBucketCursor('#22c55e');
 const BUCKET_CURSOR_BG = makeBucketCursor('#3b82f6');
+const BUCKET_CURSOR_EX = makeBucketCursor('#f59e0b');
+/** Exclude paint (neither FG nor BG): amber, matching --ex-color. */
+const EXCLUDE_HEX = '#f59e0b';
 
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x11223344]).buffer)[0] === 0x44;
 function packRgba(r: number, g: number, b: number, a: number): number {
@@ -240,7 +243,7 @@ interface BFViewerProps {
   foregroundMask: Uint8Array | null;
   backgroundMask: Uint8Array | null;
   tool: ViewerTool;
-  maskTarget: MaskTarget;
+  maskTarget: PaintTarget;
   eraseMode: boolean;
   brushRadius: number;
   cropToScan: boolean;
@@ -273,10 +276,10 @@ interface BFViewerProps {
   onToggleShowMask: () => void;
   onToggleShowRegions: () => void;
   onToggleShowCentres: () => void;
-  onCommitStroke: (points: Point[], radius: number, value: 0 | 1, target: MaskTarget) => void;
-  onCommitPolygon: (points: Point[], value: 0 | 1, target: MaskTarget) => void;
-  onCommitLasso: (points: Point[], value: 0 | 1, target: MaskTarget) => void;
-  onBucketFill: (seed: Point, value: 0 | 1, target: MaskTarget) => void;
+  onCommitStroke: (points: Point[], radius: number, value: 0 | 1, target: PaintTarget) => void;
+  onCommitPolygon: (points: Point[], value: 0 | 1, target: PaintTarget) => void;
+  onCommitLasso: (points: Point[], value: 0 | 1, target: PaintTarget) => void;
+  onBucketFill: (seed: Point, value: 0 | 1, target: PaintTarget) => void;
 }
 
 export const BFViewer: React.FC<BFViewerProps> = ({
@@ -391,7 +394,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
   const panStartRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
   const draftStrokeRef = useRef<Point[] | null>(null);
   const draftMarqueeRef = useRef<{ start: Point; end: Point } | null>(null);
-  const activeDrawRef = useRef<{ value: 0 | 1; target: MaskTarget; tool: ViewerTool }>({
+  const activeDrawRef = useRef<{ value: 0 | 1; target: PaintTarget; tool: ViewerTool }>({
     value: 1,
     target: 'foreground',
     tool: 'brush',
@@ -1294,13 +1297,15 @@ export const BFViewer: React.FC<BFViewerProps> = ({
           ? isColorMap
             ? 'rgba(255, 255, 255, 0.9)'
             : 'rgba(239, 68, 68, 0.85)'
-          : activeDrawTarget === 'background'
-            ? isColorMap
-              ? `rgba(${bgR}, ${bgG}, ${bgB}, 0.95)`
-              : 'rgba(59, 130, 246, 0.85)'
-            : isColorMap
-              ? `rgba(${fgR}, ${fgG}, ${fgB}, 0.95)`
-              : 'rgba(34, 197, 94, 0.85)';
+          : activeDrawTarget === 'exclude'
+            ? EXCLUDE_HEX
+            : activeDrawTarget === 'background'
+              ? isColorMap
+                ? `rgba(${bgR}, ${bgG}, ${bgB}, 0.95)`
+                : 'rgba(59, 130, 246, 0.85)'
+              : isColorMap
+                ? `rgba(${fgR}, ${fgG}, ${fgB}, 0.95)`
+                : 'rgba(34, 197, 94, 0.85)';
 
       ctx.strokeStyle = strokeColor;
       ctx.lineCap = 'round';
@@ -1316,13 +1321,15 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         ctx.fillStyle =
           activeDrawValue === 0
             ? 'rgba(255, 255, 255, 0.22)'
-            : activeDrawTarget === 'background'
-              ? isColorMap
-                ? `rgba(${bgR}, ${bgG}, ${bgB}, 0.26)`
-                : 'rgba(59, 130, 246, 0.25)'
-              : isColorMap
-                ? `rgba(${fgR}, ${fgG}, ${fgB}, 0.28)`
-                : 'rgba(34, 197, 94, 0.25)';
+            : activeDrawTarget === 'exclude'
+              ? EXCLUDE_HEX
+              : activeDrawTarget === 'background'
+                ? isColorMap
+                  ? `rgba(${bgR}, ${bgG}, ${bgB}, 0.26)`
+                  : 'rgba(59, 130, 246, 0.25)'
+                : isColorMap
+                  ? `rgba(${fgR}, ${fgG}, ${fgB}, 0.28)`
+                  : 'rgba(34, 197, 94, 0.25)';
         ctx.fill();
       }
       ctx.stroke();
@@ -1342,13 +1349,15 @@ export const BFViewer: React.FC<BFViewerProps> = ({
       ctx.fillStyle =
         activeDrawValue === 0
           ? 'rgba(255, 255, 255, 0.20)'
-          : activeDrawTarget === 'background'
-            ? isColorMap
-              ? `rgba(${bgR}, ${bgG}, ${bgB}, 0.24)`
-              : 'rgba(59, 130, 246, 0.24)'
-            : isColorMap
-              ? `rgba(${fgR}, ${fgG}, ${fgB}, 0.26)`
-              : 'rgba(34, 197, 94, 0.24)';
+          : activeDrawTarget === 'exclude'
+            ? EXCLUDE_HEX
+            : activeDrawTarget === 'background'
+              ? isColorMap
+                ? `rgba(${bgR}, ${bgG}, ${bgB}, 0.24)`
+                : 'rgba(59, 130, 246, 0.24)'
+              : isColorMap
+                ? `rgba(${fgR}, ${fgG}, ${fgB}, 0.26)`
+                : 'rgba(34, 197, 94, 0.24)';
       ctx.fillRect(rx, ry, rw, rh);
 
       ctx.save();
@@ -1358,13 +1367,15 @@ export const BFViewer: React.FC<BFViewerProps> = ({
           ? isColorMap
             ? '#ffffff'
             : '#ef4444'
-          : activeDrawTarget === 'background'
-            ? isColorMap
-              ? mapOverlay.bgHex
-              : '#3b82f6'
-            : isColorMap
-              ? mapOverlay.fgHex
-              : '#22c55e';
+          : activeDrawTarget === 'exclude'
+            ? EXCLUDE_HEX
+            : activeDrawTarget === 'background'
+              ? isColorMap
+                ? mapOverlay.bgHex
+                : '#3b82f6'
+              : isColorMap
+                ? mapOverlay.fgHex
+                : '#22c55e';
       ctx.lineWidth = Math.max(1.8 / scale, 1);
       ctx.strokeRect(rx, ry, rw, rh);
       ctx.restore();
@@ -1379,13 +1390,15 @@ export const BFViewer: React.FC<BFViewerProps> = ({
           ? isColorMap
             ? '#ffffff'
             : '#ef4444'
-          : activeDrawTarget === 'background'
-            ? isColorMap
-              ? mapOverlay.bgHex
-              : '#3b82f6'
-            : isColorMap
-              ? mapOverlay.fgHex
-              : '#22c55e';
+          : activeDrawTarget === 'exclude'
+            ? EXCLUDE_HEX
+            : activeDrawTarget === 'background'
+              ? isColorMap
+                ? mapOverlay.bgHex
+                : '#3b82f6'
+              : isColorMap
+                ? mapOverlay.fgHex
+                : '#22c55e';
       ctx.strokeStyle = polyColor;
       ctx.lineWidth = Math.max(1.5 / scale, 1);
       ctx.beginPath();
@@ -1398,9 +1411,11 @@ export const BFViewer: React.FC<BFViewerProps> = ({
         ctx.fillStyle =
           activeDrawValue === 0
             ? 'rgba(239, 68, 68, 0.16)'
-            : activeDrawTarget === 'background'
-              ? 'rgba(59, 130, 246, 0.18)'
-              : 'rgba(34, 197, 94, 0.18)';
+            : activeDrawTarget === 'exclude'
+              ? EXCLUDE_HEX
+              : activeDrawTarget === 'background'
+                ? 'rgba(59, 130, 246, 0.18)'
+                : 'rgba(34, 197, 94, 0.18)';
         ctx.fill();
       } else if (cursorImg) {
         ctx.lineTo(cursorImg.x, cursorImg.y);
@@ -1441,13 +1456,15 @@ export const BFViewer: React.FC<BFViewerProps> = ({
           ? isColorMap
             ? '#ffffff'
             : '#f87171'
-          : maskTarget === 'background'
-            ? isColorMap
-              ? mapOverlay.bgHex
-              : '#60a5fa'
-            : isColorMap
-              ? mapOverlay.fgHex
-              : '#4ade80';
+          : maskTarget === 'exclude'
+            ? '#fbbf24'
+            : maskTarget === 'background'
+              ? isColorMap
+                ? mapOverlay.bgHex
+                : '#60a5fa'
+              : isColorMap
+                ? mapOverlay.fgHex
+                : '#4ade80';
       ctx.lineWidth = Math.max(1.3 / scale, 0.9);
       ctx.beginPath();
       ctx.arc(cursorImg.x, cursorImg.y, brushRadius, 0, Math.PI * 2);
@@ -1535,7 +1552,7 @@ export const BFViewer: React.FC<BFViewerProps> = ({
 
     const pt = screenToImage(e.clientX, e.clientY);
     const value: 0 | 1 = tool === 'eraser' || eraseMode || e.altKey ? 0 : 1;
-    const target: MaskTarget = maskTarget;
+    const target: PaintTarget = maskTarget;
     activeDrawRef.current = { value, target, tool };
 
     if (tool === 'bucket') {
@@ -1674,9 +1691,11 @@ export const BFViewer: React.FC<BFViewerProps> = ({
     isPanning || spaceHeld
       ? 'grab'
       : tool === 'bucket'
-        ? maskTarget === 'background'
-          ? BUCKET_CURSOR_BG
-          : BUCKET_CURSOR_FG
+        ? maskTarget === 'exclude'
+          ? BUCKET_CURSOR_EX
+          : maskTarget === 'background'
+            ? BUCKET_CURSOR_BG
+            : BUCKET_CURSOR_FG
         : tool === 'polygon' || tool === 'lasso' || tool === 'marquee'
           ? 'crosshair'
           : 'none';

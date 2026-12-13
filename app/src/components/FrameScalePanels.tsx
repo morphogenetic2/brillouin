@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { FrameRect, ScaleInfo, SliceFlag, SliceStatus } from '../core/types';
+import { SLICE_STATUS_LABEL } from '../core/sliceModel';
 
 interface FrameScalePanelsProps {
   frame: FrameRect | null;
@@ -272,7 +273,7 @@ export const FrameScalePanels: React.FC<FrameScalePanelsProps> = ({
       <div className="panel">
         <div className="panel-title">
           <span>Segmentation</span>
-          <span className={`pill pill-${status}`}>{status}</span>
+          <span className={`pill pill-${status}`}>{SLICE_STATUS_LABEL[status]}</span>
         </div>
         <div className="muted mono">
           Grid: {N}×{N} (data: {nx}×{ny})

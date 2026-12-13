@@ -1,5 +1,6 @@
 import { decodeBmp } from '../core/bmp';
 import {
+  buildBaseRegions,
   classifyCells,
   classifyCellsBilinear,
   computeBilinearDownsampledMask,
@@ -23,7 +24,7 @@ import {
 } from '../core/maskOps';
 import { parseFitParamsCsv, parseMapCsv, parseScanTableCsv } from '../core/parsers';
 import { computeSliceStatsAndBoxPlots } from '../core/statistics';
-import { RegionCode, type GridGeometry, type ThresholdSource } from '../core/types';
+import type { GridGeometry, ThresholdSource } from '../core/types';
 import type { WorkerRequest, WorkerResponse } from './protocol';
 
 interface CachedSlice {
@@ -62,23 +63,6 @@ function padMapToSquare(
 }
 
 const EMPTY_GRAY = new Uint8Array(0);
-
-function buildUnselectedRegions(geom: GridGeometry): Uint8Array {
-  const { N, nx, ny } = geom;
-  const regions = new Uint8Array(N * N);
-  if (nx === N && ny === N) {
-    return regions; // Already filled with 0 = RegionCode.Unselected
-  }
-  for (let j = 0; j < N; j++) {
-    const rowOff = j * N;
-    if (j >= ny) {
-      regions.fill(RegionCode.NoData, rowOff, rowOff + N);
-    } else if (nx < N) {
-      regions.fill(RegionCode.NoData, rowOff + nx, rowOff + N);
-    }
-  }
-  return regions;
-}
 
 const cache = new Map<string, CachedSlice>();
 
@@ -395,9 +379,9 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
         let hasBackgroundMask = false;
 
         if (req.ops.length === 0) {
-          // Fast path for unselected slices: skip multi-MB mask allocation & coverage integration
+          // Fast path for unsegmented slices (all Background): skip mask replay & coverage integration
           if (geom) {
-            regions = buildUnselectedRegions(geom);
+            regions = buildBaseRegions(geom, req.settings);
             const computed = computeSliceStatsAndBoxPlots(
               {
                 shift: cached.shiftMap,
@@ -412,8 +396,9 @@ ctx.onmessage = (event: MessageEvent<WorkerRequest>) => {
           if (req.returnMasks) {
             const total = maskWidth * maskHeight;
             foregroundMask = new Uint8Array(total);
-            backgroundMask = new Uint8Array(total);
+            backgroundMask = new Uint8Array(total).fill(1);
           }
+          hasBackgroundMask = true;
         } else {
           // In compact mask space replayMaskOps reads bfFallback.gray for BF thresholds, never `gray`
           const grayForReplay = compactSpace ? EMPTY_GRAY : cached.inpaintedGray;

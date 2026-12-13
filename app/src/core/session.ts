@@ -3,6 +3,7 @@ import {
   type FrameRect,
   type MaskOp,
   type OpGridSpace,
+  type PaintTarget,
   type Point,
   type SessionFile,
   type SessionSliceEntry,
@@ -48,6 +49,12 @@ function validateTarget(raw: unknown): 'foreground' | 'background' | undefined |
   return null;
 }
 
+/** Paint targets; files from before the FG/BG revamp used 'excluded' for the same layer. */
+function validatePaintTarget(raw: unknown): PaintTarget | undefined | null {
+  if (raw === 'exclude' || raw === 'excluded') return 'exclude';
+  return validateTarget(raw);
+}
+
 function validateOp(raw: unknown): MaskOp | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -82,8 +89,7 @@ function validateOp(raw: unknown): MaskOp | null {
       const points = validatePoints(obj.points);
       if (!points || !isFiniteNumber(obj.radius)) return null;
       if (obj.value !== 0 && obj.value !== 1) return null;
-      const isLegacyExcluded = obj.target === 'excluded';
-      const target = isLegacyExcluded ? undefined : validateTarget(obj.target);
+      const target = validatePaintTarget(obj.target);
       if (target === null) return null;
       const space = obj.space === undefined ? undefined : validateOpSpace(obj.space);
       if (space === null) return null;
@@ -91,7 +97,7 @@ function validateOp(raw: unknown): MaskOp | null {
         type: 'stroke',
         points,
         radius: obj.radius,
-        value: isLegacyExcluded ? 0 : obj.value,
+        value: obj.value,
         ...(target ? { target } : {}),
         ...(space ? { space } : {}),
       };
@@ -101,15 +107,14 @@ function validateOp(raw: unknown): MaskOp | null {
       const points = validatePoints(obj.points);
       if (!points) return null;
       if (obj.value !== 0 && obj.value !== 1) return null;
-      const isLegacyExcluded = obj.target === 'excluded';
-      const target = isLegacyExcluded ? undefined : validateTarget(obj.target);
+      const target = validatePaintTarget(obj.target);
       if (target === null) return null;
       const space = obj.space === undefined ? undefined : validateOpSpace(obj.space);
       if (space === null) return null;
       return {
         type: obj.type,
         points,
-        value: isLegacyExcluded ? 0 : obj.value,
+        value: obj.value,
         ...(target ? { target } : {}),
         ...(space ? { space } : {}),
       };
@@ -125,7 +130,7 @@ function validateOp(raw: unknown): MaskOp | null {
       return target ? { type: 'fillHoles', target } : { type: 'fillHoles' };
     }
     case 'fillUnselected': {
-      const target = validateTarget(obj.target);
+      const target = validatePaintTarget(obj.target);
       if (target === null) return null;
       let seed: Point | undefined;
       if (obj.seed !== undefined) {
@@ -155,9 +160,35 @@ function validateOp(raw: unknown): MaskOp | null {
         ...(target ? { target } : {}),
       };
     }
+    case 'reset': {
+      if (obj.base !== 'background' && obj.base !== 'unselected') return null;
+      return { type: 'reset', base: obj.base };
+    }
     default:
       return null;
   }
+}
+
+/**
+ * Files written before `baseRegion` existed came from two models. Up to the FG/BG revamp every
+ * slice started as Background (as now). Files from the revamp until this marker started
+ * unselected; they are recognisable by explicit Background assignments or fills of unselected
+ * pixels, and get a leading reset to 'unselected' so they replay exactly as they were saved.
+ */
+function isUnselectedBaseLegacyLog(ops: readonly MaskOp[]): boolean {
+  return ops.some(
+    (op) =>
+      op.type === 'fillUnselected' ||
+      ((op.type === 'threshold' ||
+        op.type === 'mapThreshold' ||
+        op.type === 'stroke' ||
+        op.type === 'polygon' ||
+        op.type === 'lasso' ||
+        op.type === 'invert' ||
+        op.type === 'fillHoles' ||
+        op.type === 'removeSmall') &&
+        op.target === 'background'),
+  );
 }
 
 function validateSettings(raw: unknown): SliceSettings | null {
@@ -176,6 +207,10 @@ function validateSettings(raw: unknown): SliceSettings | null {
     typeof obj.excludeOuterRing === 'boolean'
       ? obj.excludeOuterRing
       : DEFAULT_SLICE_SETTINGS.excludeOuterRing;
+  // Files written before the edge gap existed keep their results: missing means no gap
+  const edgeGapCells = isFiniteNumber(obj.edgeGapCells)
+    ? Math.max(0, Math.min(50, Math.floor(obj.edgeGapCells)))
+    : 0;
   const objectPolarity =
     obj.objectPolarity === 'dark' || obj.objectPolarity === 'bright'
       ? obj.objectPolarity
@@ -194,6 +229,7 @@ function validateSettings(raw: unknown): SliceSettings | null {
     bandFgCells,
     bandBgCells,
     excludeOuterRing,
+    edgeGapCells,
     objectPolarity,
     mapPolarity,
     maskDownsampleMode,
@@ -225,6 +261,7 @@ export function serializeSession(
 ): string {
   const payload: SessionFile = {
     version: 1,
+    baseRegion: 'background',
     ...(options?.dismissBf !== undefined ? { dismissBf: options.dismissBf } : {}),
     ...(options?.stackMode !== undefined ? { stackMode: options.stackMode } : {}),
     slices,
@@ -261,6 +298,12 @@ export function parseSession(jsonText: string): SessionFile {
     throw new Error('Malformed session file: stackMode must be "position" or "single"');
   }
 
+  if (root.baseRegion !== undefined && root.baseRegion !== 'background') {
+    throw new Error('Malformed session file: baseRegion must be "background"');
+  }
+  const isLegacyFile = root.baseRegion === undefined;
+  const legacyManualSlices: string[] = [];
+
   if (!root.slices || typeof root.slices !== 'object' || Array.isArray(root.slices)) {
     throw new Error('Malformed session file: missing slices map');
   }
@@ -281,6 +324,10 @@ export function parseSession(jsonText: string): SessionFile {
         throw new Error(`Malformed operation in slice "${id}"`);
       }
       ops.push(valid);
+    }
+    if (isLegacyFile && isUnselectedBaseLegacyLog(ops)) {
+      ops.unshift({ type: 'reset', base: 'unselected' });
+      legacyManualSlices.push(id);
     }
 
     const settings = validateSettings(entry.settings);
@@ -333,10 +380,12 @@ export function parseSession(jsonText: string): SessionFile {
 
   return {
     version: 1,
+    baseRegion: 'background',
     ...(typeof root.dismissBf === 'boolean' ? { dismissBf: root.dismissBf } : {}),
     ...(root.stackMode === 'position' || root.stackMode === 'single'
       ? { stackMode: root.stackMode }
       : {}),
     slices: outSlices,
+    ...(legacyManualSlices.length > 0 ? { legacyManualSlices } : {}),
   };
 }

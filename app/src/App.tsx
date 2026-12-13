@@ -5,6 +5,7 @@ import { computeAutoFitCentreFrame, frameAtFitCentre } from './core/geometry';
 import {
   getLastThreshold,
   getLastThresholdForSource,
+  getBaseRegion,
   getLastThresholdSource,
   gridSpaceFromGeom,
   remapMaskOpsToSpace,
@@ -24,6 +25,7 @@ import {
   type StackMode,
 } from './core/stacks';
 import {
+  SLICE_STATUS_LABEL,
   computeSliceMapRanges,
   deriveFlagsAndStatus,
   sliceHasUsableBf,
@@ -36,6 +38,7 @@ import {
   type FrameRect,
   type MaskOp,
   type MaskTarget,
+  type PaintTarget,
   type ObjectPolarity,
   type ParameterKey,
   type Point,
@@ -124,12 +127,13 @@ export const App: React.FC = () => {
     return true;
   }, []);
   const [segmentUntouchedWithOtsu, setSegmentUntouchedWithOtsu] = useState(false);
-  const [batchFillRemainingBg, setBatchFillRemainingBg] = useState(true);
   const [sessionMessage, setSessionMessage] = useState<string | null>(null);
 
   // Viewer & tool UI state
   const [tool, setTool] = useState<ViewerTool>('lasso');
-  const [maskTarget, setMaskTarget] = useState<MaskTarget>('foreground');
+  const [maskTarget, setMaskTarget] = useState<PaintTarget>('foreground');
+  // Thresholds and morphology assign FG or BG; the Exclude paint target maps to Foreground there
+  const regionTarget: MaskTarget = maskTarget === 'background' ? 'background' : 'foreground';
   const [eraseMode, setEraseMode] = useState(false);
   const [brushRadius, setBrushRadius] = useState(14);
   const [cropToScan, setCropToScan] = useState(true);
@@ -1062,7 +1066,7 @@ export const App: React.FC = () => {
         t,
         getPolarityForSource(selectedSlice.settings, source),
         source,
-        maskTarget,
+        regionTarget,
       );
       updateSliceById(selectedSlice.id, (s) => ({ ...s, ops: nextOps }));
       pendingPreviewRef.current = {
@@ -1076,7 +1080,7 @@ export const App: React.FC = () => {
     },
     [
       selectedSlice,
-      maskTarget,
+      regionTarget,
       updateSliceById,
       drainPreviewQueue,
       applyThresholdOpForSource,
@@ -1102,11 +1106,11 @@ export const App: React.FC = () => {
         t,
         getPolarityForSource(selectedSlice.settings, source),
         source,
-        maskTarget,
+        regionTarget,
       );
       commitOps(selectedSlice, nextOps, { baseOps });
     },
-    [selectedSlice, maskTarget, commitOps, applyThresholdOpForSource, getPolarityForSource],
+    [selectedSlice, regionTarget, commitOps, applyThresholdOpForSource, getPolarityForSource],
   );
 
   const handleCancelThresholdDrag = useCallback(() => {
@@ -1137,16 +1141,32 @@ export const App: React.FC = () => {
       selectedSlice.otsuThreshold,
       getPolarityForSource(selectedSlice.settings, source),
       source,
-      maskTarget,
+      regionTarget,
     );
     commitOps(selectedSlice, nextOps);
-  }, [selectedSlice, maskTarget, commitOps, applyThresholdOpForSource, getPolarityForSource]);
+  }, [selectedSlice, regionTarget, commitOps, applyThresholdOpForSource, getPolarityForSource]);
 
   const handleClear = useCallback(() => {
     if (!selectedSlice || selectedSlice.ops.length === 0) return;
     commitOps(selectedSlice, [], { clearTouched: true });
-    showToast(`Cleared segmentation on ${selectedSlice.id}`);
+    showToast(`Cleared ${selectedSlice.id}: the whole slice is Background again`);
   }, [selectedSlice, commitOps, showToast]);
+
+  /** Manual FG/BG mode: nothing is selected until painted (undoable). */
+  const handleStartEmpty = useCallback(() => {
+    if (!selectedSlice) return;
+    commitOps(selectedSlice, [{ type: 'reset', base: 'unselected' }]);
+    showToast(`${selectedSlice.id}: manual mode, paint Foreground and Background`);
+  }, [selectedSlice, commitOps, showToast]);
+
+  /** Manual mode: assign every unpainted (and not excluded) pixel to Background. */
+  const handleFillRestBackground = useCallback(() => {
+    if (!selectedSlice) return;
+    commitOps(selectedSlice, [
+      ...selectedSlice.ops,
+      { type: 'fillUnselected', target: 'background' },
+    ]);
+  }, [selectedSlice, commitOps]);
 
   const handleClearStack = useCallback(
     async (stackSliceIds: readonly string[]) => {
@@ -1216,7 +1236,7 @@ export const App: React.FC = () => {
   }, [updateSliceById, runAnalyzeForSlice]);
 
   const handleBucketFill = useCallback(
-    (seed: Point, value: 0 | 1, target: MaskTarget) => {
+    (seed: Point, value: 0 | 1, target: PaintTarget) => {
       const cur = selectedIdRef.current
         ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
         : null;
@@ -1372,7 +1392,7 @@ export const App: React.FC = () => {
   ]);
 
   const handleCommitStroke = useCallback(
-    (points: Point[], radius: number, value: 0 | 1, target: MaskTarget) => {
+    (points: Point[], radius: number, value: 0 | 1, target: PaintTarget) => {
       const cur = selectedIdRef.current
         ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
         : null;
@@ -1392,7 +1412,7 @@ export const App: React.FC = () => {
   );
 
   const handleCommitPolygon = useCallback(
-    (points: Point[], value: 0 | 1, target: MaskTarget) => {
+    (points: Point[], value: 0 | 1, target: PaintTarget) => {
       const cur = selectedIdRef.current
         ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
         : null;
@@ -1411,7 +1431,7 @@ export const App: React.FC = () => {
   );
 
   const handleCommitLasso = useCallback(
-    (points: Point[], value: 0 | 1, target: MaskTarget) => {
+    (points: Point[], value: 0 | 1, target: PaintTarget) => {
       const cur = selectedIdRef.current
         ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
         : null;
@@ -1623,9 +1643,7 @@ export const App: React.FC = () => {
                     threshold: otsu.otsuThreshold,
                     object: item.mapPolarity,
                   };
-            nextOps = batchFillRemainingBg
-              ? [threshOp, { type: 'fillUnselected', target: 'background' }]
-              : [threshOp];
+            nextOps = [threshOp];
           }
 
           // Commit to the slice record first, then analyze from the live record: if another
@@ -1674,8 +1692,8 @@ export const App: React.FC = () => {
         if (!live || !live.geom) continue;
         const threshOp: MaskOp = { type: 'mapThreshold', param, threshold, object: polarity };
         const nextOps: MaskOp[] = fillRemainingBg
-          ? [threshOp, { type: 'fillUnselected', target: 'background' }]
-          : [threshOp];
+          ? [threshOp]
+          : [{ type: 'reset', base: 'unselected' }, threshOp];
         const updated = updateSliceById(id, (prev) => ({
           ...prev,
           ops: nextOps,
@@ -1837,7 +1855,15 @@ export const App: React.FC = () => {
       await runAnalyzeForSlice(s.id);
     }
 
-    setSessionMessage(`Session restored for ${restored} matching slice(s).`);
+    const manual = (session.legacyManualSlices ?? []).filter((id) =>
+      slicesRef.current.some((s) => s.id === id),
+    ).length;
+    setSessionMessage(
+      `Session restored for ${restored} matching slice(s).` +
+        (manual > 0
+          ? ` ${manual} older slice(s) kept their manual FG/BG selection (unpainted areas excluded).`
+          : ''),
+    );
   };
 
   // Exports
@@ -2566,7 +2592,7 @@ export const App: React.FC = () => {
                           <span className="slice-name" title={s.id}>
                             {s.id}
                           </span>
-                          <span className={`pill pill-${m.status}`}>{m.status}</span>
+                          <span className={`pill pill-${m.status}`}>{SLICE_STATUS_LABEL[m.status]}</span>
                         </div>
                         <div className="slice-meta mono">
                           <span>Z: {s.zAbs !== null ? `${s.zAbs.toFixed(1)} µm` : '—'}</span>
@@ -2723,29 +2749,19 @@ export const App: React.FC = () => {
               Segment untouched slices with Otsu
             </label>
             {segmentUntouchedWithOtsu && (
-              <>
-                <label className="check-row" style={{ marginTop: -2, paddingLeft: 16, fontSize: 11 }}>
-                  <input
-                    type="checkbox"
-                    checked={batchFillRemainingBg}
-                    disabled={isBusy}
-                    onChange={(e) => setBatchFillRemainingBg(e.target.checked)}
-                  />
-                  Fill remaining as Background
-                </label>
-                <div className="muted" style={{ fontSize: 11, marginTop: -2 }}>
-                  Otsu target:{' '}
-                  <span className="mono" style={{ color: 'var(--text-primary)' }}>
-                    {thresholdSource === 'brightfield'
-                      ? 'Brightfield'
-                      : thresholdSource === 'shift'
-                        ? 'Shift map'
-                        : thresholdSource === 'fwhm'
-                          ? 'FWHM map'
-                          : 'Amplitude map'}
-                  </span>
-                </div>
-              </>
+              <div className="muted" style={{ fontSize: 11, marginTop: -2 }}>
+                Otsu target:{' '}
+                <span className="mono" style={{ color: 'var(--text-primary)' }}>
+                  {thresholdSource === 'brightfield'
+                    ? 'Brightfield'
+                    : thresholdSource === 'shift'
+                      ? 'Shift map'
+                      : thresholdSource === 'fwhm'
+                        ? 'FWHM map'
+                        : 'Amplitude map'}
+                </span>{' '}
+                · the rest stays Background
+              </div>
             )}
             <div className="btn-row">
               <button
@@ -3194,6 +3210,9 @@ export const App: React.FC = () => {
           onCancelThresholdDrag={handleCancelThresholdDrag}
           onAutoOtsu={handleAutoOtsu}
           onClear={handleClear}
+          onStartEmpty={handleStartEmpty}
+          onFillRestBackground={handleFillRestBackground}
+          baseRegion={selectedSlice ? getBaseRegion(selectedSlice.ops) : 'background'}
           onCopyPrevMask={handleCopyPrevMask}
           onChangeTool={setTool}
           onChangeMaskTarget={setMaskTarget}
@@ -3212,7 +3231,7 @@ export const App: React.FC = () => {
                 ...selectedSlice.ops,
                 {
                   type: 'fillHoles',
-                  ...(maskTarget !== 'foreground' ? { target: maskTarget } : {}),
+                  ...(regionTarget === 'background' ? { target: regionTarget } : {}),
                 },
               ]);
             }
@@ -3224,7 +3243,7 @@ export const App: React.FC = () => {
                 {
                   type: 'removeSmall',
                   minAreaUm2,
-                  ...(maskTarget !== 'foreground' ? { target: maskTarget } : {}),
+                  ...(regionTarget === 'background' ? { target: regionTarget } : {}),
                 },
               ]);
             }

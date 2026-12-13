@@ -91,10 +91,12 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                   </p>
                 </li>
                 <li>
-                  <strong>Segment Foreground &amp; Background</strong>
+                  <strong>Segment the Foreground</strong>
                   <p>
-                    Maps load with nothing selected. Choose <em>Foreground</em> or{' '}
-                    <em>Background</em>, then select areas with <em>Marquee</em> (<kbd>S</kbd>),{' '}
+                    Every slice starts as <strong>Background</strong>. Run <em>Auto (Otsu)</em> or
+                    paint the object as <em>Foreground</em>; use <em>Exclude</em> to leave debris or
+                    artifacts out of both regions, or <em>Start empty</em> to paint Foreground and
+                    Background yourself. Select areas with <em>Marquee</em> (<kbd>S</kbd>),{' '}
                     <em>Lasso</em> (<kbd>L</kbd>), <em>Brush</em> (<kbd>B</kbd>), <em>Polygon</em>{' '}
                     (<kbd>P</kbd>), or <em>Auto (Otsu)</em> / histogram thresholding. Click any
                     Brillouin map below the viewer to maximize it and segment directly on Shift,
@@ -158,6 +160,11 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                     selection outward by <em>k</em> Chebyshev grid steps (into unselected cells and
                     across touching FG/BG borders). Resetting back to{' '}
                     <span className="mono">0</span> restores the exact original selection.
+                  </li>
+                  <li>
+                    <strong>Edge gap:</strong> Background cells within <em>k</em> grid steps of
+                    Foreground are left out (Direct mode, off by default), so mixed cells on the object
+                    edge do not bias Background statistics.
                   </li>
                   <li>
                     <strong>Exclude external border:</strong> Keeps the 1-cell perimeter of the

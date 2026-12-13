@@ -80,7 +80,7 @@ export function deriveWorkflow(input: WorkflowInput): WorkflowSummary {
       id: 'segment',
       label: 'Segment',
       state: 'todo',
-      detail: 'No Foreground / Background assigned yet',
+      detail: 'No Foreground yet: the whole slice is Background',
     };
   } else if (input.flags.includes('empty-region')) {
     segment = {

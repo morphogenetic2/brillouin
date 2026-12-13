@@ -27,7 +27,18 @@ export function regionCodeToName(code: RegionCodeValue): RegionName {
 }
 
 export type ObjectPolarity = 'dark' | 'bright';
+/** Region a threshold / morphology op assigns to. */
 export type MaskTarget = 'foreground' | 'background';
+/**
+ * What a paint op (brush, marquee, polygon, lasso, bucket) assigns. 'exclude' marks pixels that
+ * count as neither Foreground nor Background; it is a persistent layer that thresholds never touch.
+ */
+export type PaintTarget = MaskTarget | 'exclude';
+/**
+ * Label of pixels nobody has painted: 'background' (default: segment the object, the rest is
+ * Background) or 'unselected' (manual mode: only painted FG / BG count).
+ */
+export type BaseRegion = 'background' | 'unselected';
 export type MaskDownsampleMode = 'coverage' | 'fiji-bilinear';
 export type ThresholdSource = 'brightfield' | ParameterKey;
 export type ColormapName = 'viridis' | 'cividis' | 'turbo' | 'gray';
@@ -58,27 +69,29 @@ export type MaskOp =
       points: Point[];
       radius: number;
       value: 0 | 1;
-      target?: MaskTarget;
+      target?: PaintTarget;
       space?: OpGridSpace;
     }
   | {
       type: 'polygon';
       points: Point[];
       value: 0 | 1;
-      target?: MaskTarget;
+      target?: PaintTarget;
       space?: OpGridSpace;
     }
   | {
       type: 'lasso';
       points: Point[];
       value: 0 | 1;
-      target?: MaskTarget;
+      target?: PaintTarget;
       space?: OpGridSpace;
     }
   | { type: 'invert'; target?: MaskTarget }
   | { type: 'fillHoles'; target?: MaskTarget }
-  | { type: 'fillUnselected'; target?: MaskTarget; seed?: Point; value?: 0 | 1; space?: OpGridSpace }
-  | { type: 'removeSmall'; minAreaUm2: number; target?: MaskTarget };
+  | { type: 'fillUnselected'; target?: PaintTarget; seed?: Point; value?: 0 | 1; space?: OpGridSpace }
+  | { type: 'removeSmall'; minAreaUm2: number; target?: MaskTarget }
+  /** Discards everything before it and restarts from the given base (Clear / Start empty). */
+  | { type: 'reset'; base: BaseRegion };
 
 export interface FrameRect {
   left: number;
@@ -115,6 +128,12 @@ export interface SliceSettings {
   bandFgCells: number; // integer >= 0, default 0
   bandBgCells: number; // integer >= 0, default 0
   excludeOuterRing: boolean; // default false
+  /**
+   * Background cells within this many cells (Chebyshev) of Foreground become unselected, so mixed
+   * edge cells do not bias Background statistics. Direct (coverage) mode only. Default 0 (opt-in):
+   * on a speckled threshold almost every Background cell touches Foreground.
+   */
+  edgeGapCells: number;
   objectPolarity: ObjectPolarity; // default 'dark' (brightfield)
   mapPolarity: ObjectPolarity; // default 'bright' (parameter maps: High values >=)
   maskDownsampleMode: MaskDownsampleMode; // default 'coverage'
@@ -125,6 +144,7 @@ export const DEFAULT_SLICE_SETTINGS: SliceSettings = {
   bandFgCells: 0,
   bandBgCells: 0,
   excludeOuterRing: false,
+  edgeGapCells: 0,
   objectPolarity: 'dark',
   mapPolarity: 'bright',
   maskDownsampleMode: 'coverage',
@@ -246,5 +266,12 @@ export interface SessionFile {
   dismissBf?: boolean;
   /** Slice-list grouping ('position' = stacks by stage XY + step, 'single' = whole folder). */
   stackMode?: 'position' | 'single';
+  /**
+   * Base of the op logs. Written as 'background' by current versions; absent in older files, whose
+   * ops are migrated when parsed (see parseSession).
+   */
+  baseRegion?: 'background';
   slices: Record<string, SessionSliceEntry>;
+  /** Parse-only: ids of legacy slices restored in manual (start unselected) mode. */
+  legacyManualSlices?: string[];
 }

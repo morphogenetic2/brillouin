@@ -2133,3 +2133,53 @@ button.workflow-step-btn:hover:not(:disabled) {
   flex-direction: column;
   gap: 8px;
 }
+
+/* Foreground / Background / Exclude paint target */
+.segmented.three {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.segmented button.active-ex {
+  background: rgba(245, 158, 11, 0.28);
+  color: #fde68a;
+}
+
+.base-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.base-note.manual {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 6px 8px;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.08);
+  color: var(--text-secondary);
+}
+
+.link-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link-btn:hover:not(:disabled) {
+  color: var(--accent-hover);
+  background: transparent;
+}
+
+.legend-dot-hollow {
+  background: transparent;
+  border: 1px dashed var(--ex-color);
+  box-sizing: border-box;
+}

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import type { ParameterKey, SliceStats, SliceStatus } from '../core/types';
+import { SLICE_STATUS_LABEL } from '../core/sliceModel';
 
 export interface SummarySliceRow {
   id: string;
@@ -367,7 +368,7 @@ export const AllSlicesPanel: React.FC<AllSlicesPanelProps> = ({
                   <td className="mono">{s.zAbs !== null ? s.zAbs.toFixed(2) : '—'}</td>
                   <td>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-                      <span className={`pill pill-${s.status}`}>{s.status}</span>
+                      <span className={`pill pill-${s.status}`}>{SLICE_STATUS_LABEL[s.status]}</span>
                       {s.hasUsableBf === false && (
                         <span className="pill pill-no-bf">No BF image</span>
                       )}

@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { DEFAULT_SLICE_SETTINGS } from '../core/types';
 import type {
-  MaskTarget,
+  BaseRegion,
+  PaintTarget,
   ObjectPolarity,
   ParameterKey,
   SliceSettings,
@@ -43,7 +44,9 @@ interface ToolsPanelProps {
   dismissBf?: boolean;
   segmentBrightfield: boolean;
   tool: ViewerTool;
-  maskTarget: MaskTarget;
+  maskTarget: PaintTarget;
+  /** What unpainted pixels count as on this slice (manual mode = 'unselected'). */
+  baseRegion: BaseRegion;
   eraseMode: boolean;
   brushRadius: number;
   canUndo: boolean;
@@ -60,9 +63,11 @@ interface ToolsPanelProps {
   onCancelThresholdDrag?: () => void;
   onAutoOtsu: () => void;
   onClear: () => void;
+  onStartEmpty: () => void;
+  onFillRestBackground: () => void;
   onCopyPrevMask: () => void;
   onChangeTool: (t: ViewerTool) => void;
-  onChangeMaskTarget: (t: MaskTarget) => void;
+  onChangeMaskTarget: (t: PaintTarget) => void;
   onToggleEraseMode: () => void;
   onChangeBrushRadius: (r: number) => void;
   onUndo: () => void;
@@ -88,6 +93,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
   segmentBrightfield,
   tool,
   maskTarget,
+  baseRegion,
   eraseMode,
   brushRadius,
   canUndo,
@@ -104,6 +110,8 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
   onCancelThresholdDrag,
   onAutoOtsu,
   onClear,
+  onStartEmpty,
+  onFillRestBackground,
   onCopyPrevMask,
   onChangeTool,
   onChangeMaskTarget,
@@ -141,7 +149,8 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
       settings.cutoff !== DEFAULT_SLICE_SETTINGS.cutoff ||
       settings.bandFgCells !== DEFAULT_SLICE_SETTINGS.bandFgCells ||
       settings.bandBgCells !== DEFAULT_SLICE_SETTINGS.bandBgCells ||
-      settings.excludeOuterRing !== DEFAULT_SLICE_SETTINGS.excludeOuterRing);
+      settings.excludeOuterRing !== DEFAULT_SLICE_SETTINGS.excludeOuterRing ||
+      settings.edgeGapCells !== DEFAULT_SLICE_SETTINGS.edgeGapCells);
   const dis = disabled || !hasSlice;
 
   const cellUm =
@@ -247,7 +256,13 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
           <button type="button" className="primary" style={{ flex: 1 }} disabled={dis} onClick={onAutoOtsu}>
             <IconWand /> Auto (Otsu)
           </button>
-          <button type="button" className="danger" disabled={dis || !canClear} onClick={onClear}>
+          <button
+            type="button"
+            className="danger"
+            disabled={dis || !canClear}
+            title="Remove all segmentation: the whole slice becomes Background again (undoable)"
+            onClick={onClear}
+          >
             <IconTrash /> Clear
           </button>
         </div>
@@ -268,11 +283,12 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
           <span>Drawing Tools</span>
         </div>
 
-        <div className="segmented">
+        <div className="segmented three" role="group" aria-label="Paint target">
           <button
             type="button"
             className={maskTarget === 'foreground' ? 'active-fg' : ''}
             disabled={dis}
+            title="Paint the object you want to measure"
             onClick={() => onChangeMaskTarget('foreground')}
           >
             Foreground
@@ -281,11 +297,46 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
             type="button"
             className={maskTarget === 'background' ? 'active-bg' : ''}
             disabled={dis}
+            title="Paint areas back to Background"
             onClick={() => onChangeMaskTarget('background')}
           >
             Background
           </button>
+          <button
+            type="button"
+            className={maskTarget === 'exclude' ? 'active-ex' : ''}
+            disabled={dis}
+            title="Exclude debris, bubbles or artifacts from both Foreground and Background. Exclusions survive re-thresholding; erase with this target to un-exclude."
+            onClick={() => onChangeMaskTarget('exclude')}
+          >
+            Exclude
+          </button>
         </div>
+
+        {baseRegion === 'unselected' ? (
+          <div className="base-note manual">
+            <span>
+              <strong>Manual mode:</strong> unpainted areas count as neither Foreground nor
+              Background.
+            </span>
+            <button type="button" className="small" disabled={dis} onClick={onFillRestBackground}>
+              Fill rest as Background
+            </button>
+          </div>
+        ) : (
+          <div className="base-note">
+            <span>Unpainted areas are Background.</span>
+            <button
+              type="button"
+              className="link-btn"
+              disabled={dis}
+              title="Start from an empty slice and paint both Foreground and Background yourself (undoable)"
+              onClick={onStartEmpty}
+            >
+              Start empty
+            </button>
+          </div>
+        )}
 
         <div className="tool-grid">
           <button
@@ -427,7 +478,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
           {advancedModified && (
             <span
               className="advanced-badge"
-              title="Settings differ from the defaults (Direct, Feather 50%, bands 0, border kept)"
+              title="Settings differ from the defaults (Direct, Feather 50%, bands 0, edge gap 0, border kept)"
             >
               modified
             </span>
@@ -589,6 +640,39 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
               </div>
             </div>
 
+            <div className="frame-row">
+              <span className="muted title-with-help">
+                Edge gap (cells)
+                <HelpTip title="Edge gap">
+                  Background cells within <em>k</em> grid steps of Foreground are left out, so mixed
+                  cells on the object edge do not pull Background statistics toward Foreground.
+                  Applies in <strong>Direct</strong> mode; Bilinear already leaves mixed edge cells
+                  unselected.
+                </HelpTip>
+              </span>
+              <div className="btn-row">
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  aria-label="Edge gap cells"
+                  value={settings.edgeGapCells}
+                  disabled={dis || settings.maskDownsampleMode === 'fiji-bilinear'}
+                  onChange={(e) => {
+                    const raw = Number(e.target.value);
+                    const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(50, Math.floor(raw))) : 0;
+                    onChangeSettings({ edgeGapCells: clamped });
+                  }}
+                  style={{ width: 56 }}
+                />
+                {cellUm !== null && (
+                  <span className="mono muted" style={{ width: 54, textAlign: 'right' }}>
+                    {(settings.edgeGapCells * cellUm).toFixed(1)} µm
+                  </span>
+                )}
+              </div>
+            </div>
+
             <label className="check-row">
               <input
                 type="checkbox"
@@ -615,6 +699,10 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
           <span>
             <span className="legend-dot" style={{ background: 'var(--bg-color)' }} />
             BG
+          </span>
+          <span title="Excluded or unselected cells: not in Foreground or Background statistics">
+            <span className="legend-dot legend-dot-hollow" />
+            Excluded
           </span>
           <span>
             <span className="legend-dot" style={{ background: 'var(--nd-color)' }} />

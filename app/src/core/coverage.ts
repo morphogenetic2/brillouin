@@ -262,6 +262,57 @@ export function computeBilinearDownsampledMask(
 }
 
 /**
+ * Unselects Background cells within `gap` cells (Chebyshev) of any Foreground cell, in place.
+ * Mixed cells on the object edge would otherwise pull Background statistics toward Foreground.
+ */
+function applyEdgeGap(regions: Uint8Array, geom: GridGeometry, gap: number): void {
+  const { N, nx, ny } = geom;
+  const stride = nx + 1;
+  const fgIntegral = new Int32Array(stride * (ny + 1));
+  let anyFg = false;
+  for (let j = 0; j < ny; j++) {
+    let rowSum = 0;
+    for (let i = 0; i < nx; i++) {
+      if (regions[j * N + i] === RegionCode.Foreground) {
+        rowSum++;
+        anyFg = true;
+      }
+      fgIntegral[(j + 1) * stride + i + 1] = fgIntegral[j * stride + i + 1]! + rowSum;
+    }
+  }
+  if (!anyFg) return;
+  for (let j = 0; j < ny; j++) {
+    const y0 = Math.max(0, j - gap);
+    const y1 = Math.min(ny - 1, j + gap);
+    for (let i = 0; i < nx; i++) {
+      const idx = j * N + i;
+      if (regions[idx] !== RegionCode.Background) continue;
+      const x0 = Math.max(0, i - gap);
+      const x1 = Math.min(nx - 1, i + gap);
+      const count =
+        fgIntegral[(y1 + 1) * stride + (x1 + 1)]! -
+        fgIntegral[y0 * stride + (x1 + 1)]! -
+        fgIntegral[(y1 + 1) * stride + x0]! +
+        fgIntegral[y0 * stride + x0]!;
+      if (count > 0) regions[idx] = RegionCode.Unselected;
+    }
+  }
+}
+
+/**
+ * Regions of a slice with no segmentation ops: every scanned cell is Background (cells outside
+ * the nx x ny scan are NoData), with the optional outer-border exclusion applied.
+ */
+export function buildBaseRegions(geom: GridGeometry, settings: SliceSettings): Uint8Array {
+  const { N, nx, ny } = geom;
+  const initial = new Uint8Array(N * N).fill(RegionCode.NoData);
+  for (let j = 0; j < ny; j++) {
+    initial.fill(RegionCode.Background, j * N, j * N + nx);
+  }
+  return applyBandsAndOuterRing(initial, geom, settings);
+}
+
+/**
  * Applies independent, non-cascading Chebyshev expansion bands (dilating FG and BG
  * into unselected cells) and optional outer-ring clearing.
  */
@@ -269,6 +320,7 @@ function applyBandsAndOuterRing(
   initial: Uint8Array,
   geom: GridGeometry,
   settings: SliceSettings,
+  edgeGapCells = 0,
 ): Uint8Array {
   const { N, nx, ny } = geom;
   const out = new Uint8Array(initial);
@@ -366,6 +418,8 @@ function applyBandsAndOuterRing(
       }
     }
   }
+
+  if (edgeGapCells > 0) applyEdgeGap(out, geom, edgeGapCells);
 
   if (settings.excludeOuterRing) {
     for (let j = 0; j < ny; j++) {
@@ -470,5 +524,7 @@ export function classifyCells(
     }
   }
 
-  return applyBandsAndOuterRing(initial, geom, settings);
+  // Bilinear mode already leaves mixed edge cells unselected; the gap applies here only
+  const gap = Math.max(0, Math.floor(settings.edgeGapCells ?? 0));
+  return applyBandsAndOuterRing(initial, geom, settings, gap);
 }

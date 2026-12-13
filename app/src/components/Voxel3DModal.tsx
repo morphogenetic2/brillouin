@@ -1929,7 +1929,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
                         checked={applyFillRemainingBg}
                         onChange={(e) => setApplyFillRemainingBg(e.target.checked)}
                       />
-                      Fill remaining as Background
+                      Rest of each slice is Background (untick to leave it unselected)
                     </label>
                     <div className="btn-row">
                       <button

@@ -46,6 +46,7 @@ export function buildBatchPlan(
             bandFgCells: options.templateSettings.bandFgCells,
             bandBgCells: options.templateSettings.bandBgCells,
             excludeOuterRing: options.templateSettings.excludeOuterRing,
+            edgeGapCells: options.templateSettings.edgeGapCells,
             objectPolarity: options.templateSettings.objectPolarity,
             mapPolarity: options.templateSettings.mapPolarity,
             maskDownsampleMode: options.templateSettings.maskDownsampleMode,

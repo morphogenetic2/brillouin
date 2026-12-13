@@ -48,7 +48,7 @@ export const WorkflowSteps: React.FC<WorkflowStepsProps> = ({
       currentStep.state === 'todo' ? (
         <>
           <span className="workflow-hint-text">
-            Run Auto (Otsu) or draw Foreground / Background with the tools on the right.
+            Run Auto (Otsu) or paint the Foreground; everything else is Background.
           </span>
           <button type="button" className="small primary" disabled={disabled} onClick={onAutoOtsu}>
             Auto (Otsu)
