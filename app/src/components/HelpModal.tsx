@@ -108,7 +108,8 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
                   <p>
                     Right-click any cell on the viewer or parameter maps to inspect its raw &amp;
                     Lorentzian-fitted Brillouin spectrum. Open the <em>Stats</em> tab for per-region
-                    means, box plots, and Student&apos;s/Welch&apos;s t-test, or click{' '}
+                    medians, box plots and FG − BG differences, label stacks with a condition in the{' '}
+                    <em>Per-stack summary</em>, or click{' '}
                     <em>3D Explorer</em> for multi-slice Z-stacks.
                   </p>
                 </li>
@@ -192,25 +193,30 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
               </div>
 
               <div className="help-card">
-                <h4>Statistics &amp; Two-Sample t-Test</h4>
+                <h4>Statistics: describing maps and comparing conditions</h4>
                 <ul>
                   <li>
-                    <strong>Summary stats:</strong> Exact two-pass mean and unbiased sample SD (
-                    <span className="mono">ddof = 1</span>) over finite values per region. Non-finite
-                    (<span className="mono">NaN</span>) cells are counted separately and omitted.
+                    <strong>Per slice:</strong> median and interquartile range (robust to edge cells
+                    and odd fits), plus mean and sample SD (<span className="mono">ddof = 1</span>).
+                    Non-finite (<span className="mono">NaN</span>) cells are counted separately and
+                    omitted.
                   </li>
                   <li>
-                    <strong>Student&apos;s vs. Welch&apos;s t-test:</strong> Compares{' '}
-                    <strong>Foreground vs. Background</strong> (two-tailed) using the exact
-                    regularized incomplete beta p-value. Use <em>Student</em> for equal-variance
-                    pooled testing or <em>Welch</em> when cell and medium variances differ.
+                    <strong>FG vs BG:</strong> <em>Δ median</em> = FG − BG (the medium in the same
+                    map cancels drift of the water shift) and <em>P(FG &gt; BG)</em>, the share of
+                    cell pairs in which FG is higher (50% = full overlap).
                   </li>
                   <li>
-                    <strong>Significance stars:</strong> <span className="mono">ns</span> (p &ge;
-                    0.05), <span className="mono">*</span> (&lt; 0.05),{' '}
-                    <span className="mono">**</span> (&lt; 0.01),{' '}
-                    <span className="mono">***</span> (&lt; 0.001),{' '}
-                    <span className="mono">****</span> (&lt; 0.0001).
+                    <strong>Comparing conditions:</strong> map cells are not independent samples, so
+                    cell-level p-values overstate significance. Label each stack in the{' '}
+                    <em>Per-stack summary</em>, export <span className="mono">stacks.csv</span> (one
+                    value per spheroid: median over slices of FG − BG) and test those values (Welch
+                    t-test, or Mann-Whitney for small groups) with <em>n</em> = spheroids, ideally
+                    from independent experiments.
+                  </li>
+                  <li>
+                    <strong>Cell-level t-test:</strong> still available under <em>Advanced</em> in the
+                    box-plot card for exploration, with the caveat above.
                   </li>
                 </ul>
               </div>

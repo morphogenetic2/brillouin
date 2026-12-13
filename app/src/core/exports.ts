@@ -5,6 +5,7 @@ import {
   type ParameterKey,
   type RegionCodeValue,
   type SliceFlag,
+  type SliceBoxPlots,
   type SliceSettings,
   type SliceStats,
 } from './types';
@@ -31,6 +32,8 @@ export interface ResultsCsvSliceInput {
   acquisition: string;
   zAbs: number | null;
   stats: SliceStats | null;
+  /** Medians / quartiles per region and parameter (empty columns when absent). */
+  boxPlots?: SliceBoxPlots | null;
   settings: SliceSettings;
   threshold: number | null;
   /** Image the threshold applies to: 'brightfield' (grey level 0-255) or a map parameter (map units). */
@@ -64,6 +67,10 @@ const RESULTS_HEADERS = [
   // Appended columns (kept last so existing column positions stay stable)
   'threshold_source',
   'stack',
+  'median',
+  'q1',
+  'q3',
+  'edge_gap_cells',
 ] as const;
 
 const PARAMS: readonly ParameterKey[] = ['shift', 'fwhm', 'amplitude'];
@@ -80,6 +87,8 @@ export function buildResultsCsv(slices: readonly ResultsCsvSliceInput[]): string
     for (const region of REGIONS) {
       for (const param of PARAMS) {
         const st = slice.stats ? slice.stats[region][param] : null;
+        const box = slice.boxPlots?.[param]?.[region] ?? null;
+        const hasBox = Boolean(box && box.n > 0);
         const row = [
           csvQuote(slice.acquisition),
           csvNumber(slice.zAbs),
@@ -103,6 +112,12 @@ export function buildResultsCsv(slices: readonly ResultsCsvSliceInput[]): string
           slice.settings.maskDownsampleMode,
           csvQuote(slice.thresholdSource ?? ''),
           csvQuote(slice.stack ?? ''),
+          hasBox ? csvNumber(box!.median) : '',
+          hasBox ? csvNumber(box!.q1) : '',
+          hasBox ? csvNumber(box!.q3) : '',
+          slice.settings.maskDownsampleMode === 'fiji-bilinear'
+            ? ''
+            : String(slice.settings.edgeGapCells),
         ];
         lines.push(row.join(','));
       }

@@ -249,7 +249,8 @@ describe('review fixes: batch, session, exports', () => {
       },
     ]);
     const [header, row] = csv.trim().split('\r\n');
-    expect(header!.split(',').slice(-2)).toEqual(['threshold_source', 'stack']);
+    // Appended after the original 18 columns, which keep their positions
+    expect(header!.split(',').slice(18, 20)).toEqual(['threshold_source', 'stack']);
     expect(row).toContain(',shift,"Stack 2 (X 1.0, Y 2.0 µm; 25×25 @ 5 µm)"');
   });
 });

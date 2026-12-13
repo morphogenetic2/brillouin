@@ -2218,3 +2218,129 @@ button.workflow-step-btn:hover:not(:disabled) {
   );
   box-sizing: border-box;
 }
+
+/* Foreground vs Background effect card (box plot side panel) */
+.effect-metrics {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.effect-metrics > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  border-bottom: 1px solid rgba(37, 51, 77, 0.6);
+  padding-bottom: 2px;
+}
+
+.effect-metrics dt {
+  color: var(--text-secondary);
+}
+
+.effect-metrics dd {
+  margin: 0;
+  color: var(--text-primary);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.effect-sentence {
+  margin: 2px 0 0;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+
+.ttest-advanced-toggle {
+  margin-top: 6px;
+  font-size: 11px;
+}
+
+.ttest-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ttest-warning {
+  padding: 5px 6px;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  border-radius: 4px;
+  background: rgba(245, 158, 11, 0.08);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+/* Per-stack summary */
+.stack-summary-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stack-summary-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.stack-summary-counts {
+  font-size: 11px;
+}
+
+.stack-summary-note {
+  padding: 5px 8px;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.08);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.stack-summary-scroll {
+  max-height: 320px;
+  overflow: auto;
+}
+
+.stack-summary-table tr.active td {
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.stack-summary-table tr.unused td {
+  opacity: 0.55;
+}
+
+.stack-summary-table .link-btn {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.stack-condition-input {
+  width: 130px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.stack-flag-count {
+  color: #f59e0b;
+}
+
+.stack-condition-chip {
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.15);
+  color: #bae6fd;
+}

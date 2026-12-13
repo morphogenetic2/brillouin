@@ -25,25 +25,13 @@ interface AllSlicesPanelProps {
   onContextMenuSlice?: (e: React.MouseEvent, id: string) => void;
 }
 
-type BandMode = 'none' | 'sd' | 'ci95';
-
-// Two-tailed 95% Student-t critical values for df = 1..30
-const T95_TABLE: readonly number[] = [
-  0, 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
-  2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086,
-  2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042,
-];
-
-function tCritical95(df: number): number {
-  if (df <= 0) return Number.NaN;
-  if (df <= 30) return T95_TABLE[df]!;
-  return 1.95996 + 2.372 / df;
-}
+// ±SD shows how varied the tissue is. A 95% CI of the mean over cells is not offered: map cells
+// are not independent samples, so SD/sqrt(n) would suggest far more precision than the data has.
+type BandMode = 'none' | 'sd';
 
 function bandHalfWidth(sd: number, n: number, mode: BandMode): number {
   if (mode === 'none' || !Number.isFinite(sd) || n <= 1) return 0;
-  if (mode === 'sd') return sd;
-  return tCritical95(n - 1) * (sd / Math.sqrt(n));
+  return sd;
 }
 
 const ZPlot: React.FC<{
@@ -139,7 +127,6 @@ const ZPlot: React.FC<{
             [
               ['none', 'Off'],
               ['sd', '±SD'],
-              ['ci95', '95% CI'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -183,7 +170,7 @@ const ZPlot: React.FC<{
               {zMax.toFixed(1)} µm
             </text>
 
-            {/* Pastel shaded SD / 95% CI bands */}
+            {/* Pastel shaded ±SD bands */}
             {bandMode !== 'none' && bgPts.length > 1 && (
               <path
                 d={toBandPath(bgPts.map((p) => ({ z: p.z, v: p.bg, half: p.bgHalf })))}

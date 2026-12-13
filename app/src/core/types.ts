@@ -179,6 +179,12 @@ export interface SliceStats {
     unselected: number;
     nodata: number;
   };
+  /**
+   * Probability of superiority P(FG > BG) per parameter: the share of (FG cell, BG cell) pairs in
+   * which the FG value is higher (ties count half). 0.5 = fully overlapping, 1 or 0 = separated.
+   * NaN when either region is empty. Optional so stats built by older code still type-check.
+   */
+  superiority?: Record<ParameterKey, number>;
 }
 
 export interface BoxPlotStats {
@@ -271,6 +277,8 @@ export interface SessionFile {
    * ops are migrated when parsed (see parseSession).
    */
   baseRegion?: 'background';
+  /** Experimental condition label per stack key (e.g. "stack:<first slice id>" -> "control"). */
+  stackConditions?: Record<string, string>;
   slices: Record<string, SessionSliceEntry>;
   /** Parse-only: ids of legacy slices restored in manual (start unselected) mode. */
   legacyManualSlices?: string[];

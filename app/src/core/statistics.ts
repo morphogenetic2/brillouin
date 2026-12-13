@@ -124,6 +124,27 @@ export function computeBoxPlotStats(values: readonly number[]): BoxPlotStats {
   return { n, min, q1, median, q3, max, whiskerLow, whiskerHigh, outliers };
 }
 
+/**
+ * Probability of superiority P(A > B) (ties count half), the common-language effect size; equal
+ * to the Mann-Whitney U / (nA * nB) and to (Cliff's delta + 1) / 2. O((nA + nB) log) via sorting.
+ */
+export function probabilityOfSuperiority(a: readonly number[], b: readonly number[]): number {
+  if (a.length === 0 || b.length === 0) return Number.NaN;
+  const sa = Float64Array.from(a).sort();
+  const sb = Float64Array.from(b).sort();
+  let below = 0; // b values strictly below the current a value
+  let equalEnd = 0; // b values <= the current a value
+  let wins = 0;
+  for (let i = 0; i < sa.length; i++) {
+    const v = sa[i]!;
+    while (below < sb.length && sb[below]! < v) below++;
+    if (equalEnd < below) equalEnd = below;
+    while (equalEnd < sb.length && sb[equalEnd]! === v) equalEnd++;
+    wins += below + 0.5 * (equalEnd - below);
+  }
+  return wins / (sa.length * sb.length);
+}
+
 function makeEmptyRegionResult(): { stats: RegionStats; finiteValues: number[] } {
   return {
     stats: { n: 0, nExcluded: 0, mean: Number.NaN, sd: Number.NaN },
@@ -188,6 +209,11 @@ export function computeSliceStatsAndBoxPlots(
         background: bgCount,
         unselected: unselectedCount,
         nodata: ndCount,
+      },
+      superiority: {
+        shift: probabilityOfSuperiority(fgShift.finiteValues, bgShift.finiteValues),
+        fwhm: probabilityOfSuperiority(fgFwhm.finiteValues, bgFwhm.finiteValues),
+        amplitude: probabilityOfSuperiority(fgAmp.finiteValues, bgAmp.finiteValues),
       },
     },
     boxPlots: {

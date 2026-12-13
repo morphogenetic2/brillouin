@@ -1,5 +1,6 @@
 import React from 'react';
 import type {
+  BoxPlotStats,
   GridGeometry,
   ParameterKey,
   SliceBoxPlots,
@@ -7,6 +8,7 @@ import type {
 } from '../core/types';
 import { AllSlicesPanel, type SummarySliceRow } from './AllSlicesPanel';
 import { BoxPlot } from './BoxPlot';
+import { StackSummaryPanel } from './StackSummaryPanel';
 import { IconDownload, IconSave } from './Icons';
 
 const PARAM_ROWS: readonly { key: ParameterKey; label: string; digits: number }[] = [
@@ -50,6 +52,11 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
     return `${meanStr} ± ${sdStr}`;
   };
 
+  const fmtMedianIqr = (box: BoxPlotStats | null, digits: number) => {
+    if (!box || box.n === 0 || !Number.isFinite(box.median)) return '—';
+    return `${box.median.toFixed(digits)} [${box.q1.toFixed(digits)}–${box.q3.toFixed(digits)}]`;
+  };
+
   return (
     <div className="results-top-grid">
       <div className="panel" style={{ background: 'var(--bg-card)' }}>
@@ -80,6 +87,9 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
               <tr>
                 <th>Region</th>
                 <th>Parameter</th>
+                <th title="Median and interquartile range (25th–75th percentile): robust to edge cells and odd fits">
+                  Median [Q1–Q3]
+                </th>
                 <th>Mean ± SD</th>
                 <th>N</th>
                 <th title="Non-finite (NaN/∞) values inside this region">NaN</th>
@@ -89,6 +99,7 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
               {(['foreground', 'background'] as const).map((reg) =>
                 PARAM_ROWS.map((p) => {
                   const row = stats?.[reg]?.[p.key] ?? null;
+                  const box = boxPlots?.[p.key]?.[reg] ?? null;
                   const regColor = reg === 'foreground' ? 'var(--fg-color)' : 'var(--bg-color)';
                   return (
                     <tr key={`${reg}-${p.key}`}>
@@ -103,6 +114,9 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
                       </td>
                       <td>{p.label}</td>
                       <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                        {fmtMedianIqr(box, p.digits)}
+                      </td>
+                      <td className="mono muted" style={{ whiteSpace: 'nowrap' }}>
                         {fmtMeanSd(row?.mean, row?.sd, row?.n, p.digits)}
                       </td>
                       <td className="mono">{row ? row.n : '0'}</td>
@@ -135,6 +149,7 @@ export interface ExportsPanelProps {
   regions: Uint8Array | null;
   hasMask: boolean;
   onExportResultsCsv: () => void;
+  onExportStacksCsv: () => void;
   onExportCellsCsv: () => void;
   onExportMaskPng: () => void;
   onExportRegionMapPng: () => void;
@@ -152,6 +167,7 @@ export const ExportsPanel: React.FC<ExportsPanelProps> = ({
   regions,
   hasMask,
   onExportResultsCsv,
+  onExportStacksCsv,
   onExportCellsCsv,
   onExportMaskPng,
   onExportRegionMapPng,
@@ -170,6 +186,14 @@ export const ExportsPanel: React.FC<ExportsPanelProps> = ({
       <div className="export-btn-list">
         <button type="button" disabled={exportBlocked || !hasSlices} onClick={onExportResultsCsv}>
           <IconDownload size={13} /> results.csv
+        </button>
+        <button
+          type="button"
+          disabled={exportBlocked || !hasSlices}
+          title="One row per stack (spheroid): FG / BG medians and FG − BG, for comparing conditions"
+          onClick={onExportStacksCsv}
+        >
+          <IconDownload size={13} /> stacks.csv
         </button>
         <button
           type="button"
@@ -230,6 +254,7 @@ interface ResultsPanelProps {
     orderedIds?: readonly string[],
   ) => void;
   onContextMenuSlice?: (e: React.MouseEvent, id: string) => void;
+  stackSummary: React.ComponentProps<typeof StackSummaryPanel>;
 }
 
 export const ResultsPanel: React.FC<ResultsPanelProps> = ({
@@ -239,6 +264,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
   selectedSliceIds,
   onSelectSlice,
   onContextMenuSlice,
+  stackSummary,
 }) => {
   return (
     <section className="results-section">
@@ -251,6 +277,7 @@ export const ResultsPanel: React.FC<ResultsPanelProps> = ({
         onSelectSlice={onSelectSlice}
         onContextMenuSlice={onContextMenuSlice}
       />
+      <StackSummaryPanel {...stackSummary} />
     </section>
   );
 };
