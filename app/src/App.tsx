@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { buildBatchPlan } from './core/batch';
+import { buildBatchPlan, summarizeBatchPlan } from './core/batch';
 import { buildCellsCsv, buildResultsCsv } from './core/exports';
 import { computeAutoFitCentreFrame, frameAtFitCentre } from './core/geometry';
 import {
@@ -2610,6 +2610,29 @@ export const App: React.FC = () => {
     });
   }, [selectedSlice, selectedMeta, selectedMapOnly]);
 
+  // Preview of what Run batch will do (shown under the button)
+  const batchPreview = useMemo(() => {
+    if (!selectedSlice || batchScopeIds.length === 0) return null;
+    const scope = new Set(batchScopeIds);
+    const inputs = slices
+      .filter((s) => scope.has(s.id))
+      .map((s) => ({
+        id: s.id,
+        ops: s.ops,
+        touched: s.touched,
+        autoSegmented: s.autoSegmented,
+        settings: s.settings,
+      }));
+    const plan = buildBatchPlan(inputs, {
+      segmentUntouchedWithOtsu,
+      templateSettings: selectedSlice.settings,
+    });
+    return {
+      templateName: sliceDisplayName(selectedSlice.id, displayNames),
+      ...summarizeBatchPlan(inputs, plan, selectedSlice.id),
+    };
+  }, [selectedSlice, batchScopeIds, slices, segmentUntouchedWithOtsu, displayNames]);
+
   const summaryRows = useMemo(
     () =>
       // Z profiles and the summary table describe the active stack only
@@ -2996,6 +3019,27 @@ export const App: React.FC = () => {
                 Cancel
               </button>
             </div>
+            {batchPreview && (
+              <div className="muted" style={{ fontSize: 11 }} aria-live="polite">
+                Settings from{' '}
+                <span style={{ color: 'var(--text-primary)' }}>{batchPreview.templateName}</span>
+                {' → '}
+                {batchPreview.settingsCopied} untouched slice
+                {batchPreview.settingsCopied === 1 ? '' : 's'}
+                {segmentUntouchedWithOtsu && (
+                  <>
+                    {' · '}
+                    {batchPreview.otsu} will be segmented with Otsu
+                  </>
+                )}
+                {batchPreview.keptSegmented > 0 && (
+                  <>
+                    {' · '}
+                    {batchPreview.keptSegmented} with a mask kept as is
+                  </>
+                )}
+              </div>
+            )}
             {batchProgress && (
               <div>
                 <div className="muted mono">
