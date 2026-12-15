@@ -4,6 +4,8 @@ import { SLICE_STATUS_LABEL } from '../core/sliceModel';
 
 export interface SummarySliceRow {
   id: string;
+  /** User display name (defaults to the folder id). */
+  displayName?: string;
   timestampMs: number;
   suffix: number;
   zAbs: number | null;
@@ -49,6 +51,7 @@ const ZPlot: React.FC<{
         const fgSt = s.stats ? s.stats.foreground[param] : null;
         const bgSt = s.stats ? s.stats.background[param] : null;
         return {
+          name: s.displayName ?? s.id,
           z: s.zAbs!,
           fg: fgSt ? fgSt.mean : Number.NaN,
           fgHalf: fgSt ? bandHalfWidth(fgSt.sd, fgSt.n, bandMode) : 0,
@@ -221,7 +224,9 @@ const ZPlot: React.FC<{
               />
             )}
             {bgPts.map((p, i) => (
-              <circle key={`bg-${i}`} cx={xPx(p.z)} cy={yPx(p.bg)} r={3} fill="#3b82f6" />
+              <circle key={`bg-${i}`} cx={xPx(p.z)} cy={yPx(p.bg)} r={3} fill="#3b82f6">
+                <title>{`${p.name} · Background ${p.bg.toFixed(param === 'amplitude' ? 1 : 4)}`}</title>
+              </circle>
             ))}
 
             {fgPts.length > 1 && (
@@ -233,7 +238,9 @@ const ZPlot: React.FC<{
               />
             )}
             {fgPts.map((p, i) => (
-              <circle key={`fg-${i}`} cx={xPx(p.z)} cy={yPx(p.fg)} r={3} fill="#22c55e" />
+              <circle key={`fg-${i}`} cx={xPx(p.z)} cy={yPx(p.fg)} r={3} fill="#22c55e">
+                <title>{`${p.name} · Foreground ${p.fg.toFixed(param === 'amplitude' ? 1 : 4)}`}</title>
+              </circle>
             ))}
           </>
         )}
@@ -351,7 +358,9 @@ export const AllSlicesPanel: React.FC<AllSlicesPanelProps> = ({
                         : undefined,
                   }}
                 >
-                  <td className="mono">{s.id}</td>
+                  <td className="mono" title={s.displayName && s.displayName !== s.id ? s.id : undefined}>
+                    {s.displayName ?? s.id}
+                  </td>
                   <td className="mono">{s.zAbs !== null ? s.zAbs.toFixed(2) : '—'}</td>
                   <td>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>

@@ -211,6 +211,12 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
   const [projection, setProjection] = useState<'perspective' | 'ortho'>('perspective');
   const [exportTransparentBg, setExportTransparentBg] = useState(true);
   const [exportIncludeColorbar, setExportIncludeColorbar] = useState(true);
+  /** Axis / edge label font size (CSS px); larger values keep small exported figures readable. */
+  const [labelFontSize, setLabelFontSize] = useState(12);
+  /** Export labels as plain coloured text (no dark box / border), like a publication figure. */
+  const [exportCleanLabels, setExportCleanLabels] = useState(true);
+  /** Set only while compositing an export so the overlay is drawn in the clean label style. */
+  const cleanLabelsRef = useRef(false);
   const [glError, setGlError] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [modalSize, setModalSize] = useState<{ w: number; h: number } | null>(null);
@@ -641,9 +647,13 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
       const yEnd = proj(yWorld[0], yWorld[1], yWorld[2]);
       const zEnd = proj(zWorld[0], zWorld[1], zWorld[2]);
 
-      const head = 7 * dpr;
-      const fontSize = Math.round(12 * dpr);
-      ctx.font = `600 ${fontSize}px "JetBrains Mono", Consolas, monospace`;
+      const labelScale = labelFontSize / 12;
+      const head = 7 * dpr * Math.max(1, labelScale * 0.85);
+      const fontSize = Math.round(labelFontSize * dpr);
+      const cleanLabels = cleanLabelsRef.current;
+      ctx.font = cleanLabels
+        ? `600 ${fontSize}px "Inter", "Segoe UI", Helvetica, Arial, sans-serif`
+        : `600 ${fontSize}px "JetBrains Mono", Consolas, monospace`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
@@ -685,8 +695,8 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
 
       const tips: TipLayout[] = [];
       if (origin) {
-        const padX = 5 * dpr;
-        const padY = 3 * dpr;
+        const padX = (cleanLabels ? 2 : 5) * dpr * Math.max(1, labelScale * 0.8);
+        const padY = (cleanLabels ? 1 : 3) * dpr * Math.max(1, labelScale * 0.8);
         for (const rt of rawTips) {
           if (!rt.p1) continue;
           const dx = rt.p1.x - origin.x;
@@ -804,7 +814,11 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
           ctx.closePath();
           ctx.fill();
         }
-        if (!t.labelOccluded) {
+        if (!t.labelOccluded && cleanLabels) {
+          // Publication style: plain text in the axis colour, no box or border
+          ctx.fillStyle = t.color;
+          ctx.fillText(t.label, t.lx, t.ly);
+        } else if (!t.labelOccluded) {
           ctx.fillStyle = 'rgba(9, 14, 24, 0.85)';
           ctx.fillRect(t.lx - t.boxW / 2, t.ly - t.boxH / 2, t.boxW, t.boxH);
           ctx.strokeStyle = t.color;
@@ -815,7 +829,17 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
         }
       }
     },
-    [showAxes, occludeAxes, showDimensionLabels, projection, volume, zScale, instanced, voxelFill],
+    [
+      showAxes,
+      occludeAxes,
+      showDimensionLabels,
+      projection,
+      volume,
+      zScale,
+      instanced,
+      voxelFill,
+      labelFontSize,
+    ],
   );
 
   const drawGizmo = useCallback(
@@ -1267,11 +1291,18 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
   const handleExportPng = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    renderScene(exportTransparentBg);
+    cleanLabelsRef.current = exportCleanLabels;
+    try {
+      renderScene(exportTransparentBg);
+    } finally {
+      cleanLabelsRef.current = false;
+    }
 
     const dpr = window.devicePixelRatio || 1;
     const includeBar = exportIncludeColorbar && colorMode === 'parameter' && volume.count > 0;
-    const barMarginW = includeBar ? Math.round(110 * dpr) : 0;
+    // Colorbar text follows the label size so the whole figure scales together
+    const textScale = Math.max(1, labelFontSize / 12);
+    const barMarginW = includeBar ? Math.round((70 + 40 * textScale) * dpr) : 0;
 
     // Composite WebGL2 canvas + 2D axes/labels overlay + optional colorbar into a single PNG
     const outCanvas = document.createElement('canvas');
@@ -1286,11 +1317,12 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
     }
 
     ctx.drawImage(canvas, 0, 0);
-    if (exportTransparentBg) {
-      renderScene(false);
-    }
     if (showAxes && overlayCanvasRef.current) {
       ctx.drawImage(overlayCanvasRef.current, 0, 0);
+    }
+    // Restore the on-screen background and (boxed) label style after compositing the export
+    if (exportTransparentBg || exportCleanLabels) {
+      renderScene(false);
     }
 
     if (includeBar) {
@@ -1313,7 +1345,7 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
       const title =
         param === 'shift' ? 'Shift (GHz)' : param === 'fwhm' ? 'FWHM (GHz)' : 'Amplitude';
       const digits = param === 'amplitude' ? 0 : 3;
-      const fontSize = Math.round(11 * dpr);
+      const fontSize = Math.round(11 * textScale * dpr);
       ctx.font = `600 ${fontSize}px "JetBrains Mono", Consolas, monospace`;
       ctx.fillStyle = exportTransparentBg ? '#e2e8f0' : '#f8fafc';
       ctx.textAlign = 'left';
@@ -1996,6 +2028,24 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
                   />
                   Label dimensions (µm)
                 </label>
+
+                <div style={{ opacity: showAxes ? 1 : 0.5 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                    <span className="muted">Label size</span>
+                    <span className="mono">{labelFontSize} px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={8}
+                    max={36}
+                    step={1}
+                    value={labelFontSize}
+                    disabled={!showAxes}
+                    aria-label="Axis label font size"
+                    onChange={(e) => setLabelFontSize(Number(e.target.value))}
+                    style={{ width: '100%' }}
+                  />
+                </div>
               </div>
             </div>
 
@@ -2077,6 +2127,19 @@ export const Voxel3DModal: React.FC<Voxel3DModalProps> = ({
                     onChange={(e) => setExportIncludeColorbar(e.target.checked)}
                   />
                   Include colorbar in PNG
+                </label>
+                <label
+                  className="check-row"
+                  style={{ opacity: showAxes ? 1 : 0.5 }}
+                  title="Draws the axis labels as plain coloured text without the dark box and border"
+                >
+                  <input
+                    type="checkbox"
+                    checked={exportCleanLabels}
+                    disabled={!showAxes}
+                    onChange={(e) => setExportCleanLabels(e.target.checked)}
+                  />
+                  Clean labels (no box)
                 </label>
                 <button
                   type="button"

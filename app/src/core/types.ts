@@ -277,6 +277,14 @@ export interface SessionFile {
    * ops are migrated when parsed (see parseSession).
    */
   baseRegion?: 'background';
+  /**
+   * Optional user display names (cosmetic; slices stay keyed by their folder id). Absent in older
+   * files and when nothing was renamed.
+   */
+  displayNames?: {
+    slices: Record<string, string>;
+    stacks: Record<string, string>;
+  };
   slices: Record<string, SessionSliceEntry>;
   /** Parse-only: ids of legacy slices restored in manual (start unselected) mode. */
   legacyManualSlices?: string[];

@@ -1,0 +1,374 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  buildComparisonSvg,
+  COMPARISON_SVG_HEIGHT,
+  COMPARISON_SVG_WIDTH,
+  computeComparisonBoxes,
+  MAX_COMPARISON_CONDITIONS,
+  poolComparisonValues,
+  type ComparisonRegion,
+  type ComparisonSliceInput,
+} from '../core/comparison';
+import type { SpectrumExportFormat, SpectrumExportTheme } from '../core/imageEncoders';
+import type { ParameterKey } from '../core/types';
+import { exportSpectrumGraphic } from '../utils/canvasExports';
+import { IconCloseWin, IconDownload, IconTrash } from './Icons';
+
+export interface ComparisonConditionInput {
+  uid: string;
+  kind: 'slice' | 'stack';
+  /** Label shown in the graph (override, else the dataset's display name). */
+  label: string;
+  /** Dataset display name, restored when an edited label is cleared. */
+  defaultLabel: string;
+  slices: readonly ComparisonSliceInput[];
+}
+
+/** Editable text of the graph that is not tied to a condition (kept by the app between opens). */
+export interface ComparisonGraphText {
+  xTitle?: string;
+  yTitles?: Partial<Record<ParameterKey, string>>;
+  regionLabels?: Partial<Record<ComparisonRegion, string>>;
+}
+
+export const DEFAULT_Y_TITLES: Record<ParameterKey, string> = {
+  shift: 'Brillouin shift (GHz)',
+  fwhm: 'Linewidth, FWHM (GHz)',
+  amplitude: 'Amplitude (a.u.)',
+};
+export const DEFAULT_X_TITLE = 'Condition';
+export const DEFAULT_REGION_LABELS: Record<ComparisonRegion, string> = {
+  fg: 'Foreground',
+  all: 'FG + BG',
+  bg: 'Background',
+};
+
+interface ComparisonModalProps {
+  conditions: readonly ComparisonConditionInput[];
+  initialParam: ParameterKey;
+  text: ComparisonGraphText;
+  onChangeText: (t: ComparisonGraphText) => void;
+  onRenameCondition: (uid: string, label: string | null) => void;
+  onRemoveCondition: (uid: string) => void;
+  onClearConditions: () => void;
+  onClose: () => void;
+}
+
+interface EditingState {
+  key: string;
+  value: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  fontSize: number;
+}
+
+export const ComparisonModal: React.FC<ComparisonModalProps> = ({
+  conditions,
+  initialParam,
+  text,
+  onChangeText,
+  onRenameCondition,
+  onRemoveCondition,
+  onClearConditions,
+  onClose,
+}) => {
+  const [param, setParam] = useState<ParameterKey>(initialParam);
+  const [theme, setTheme] = useState<SpectrumExportTheme>('light');
+  const [format, setFormat] = useState<SpectrumExportFormat>('png');
+  const [showOutliers, setShowOutliers] = useState(true);
+  const [showN, setShowN] = useState(true);
+  const [editing, setEditing] = useState<EditingState | null>(null);
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const graphRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const xTitle = text.xTitle ?? DEFAULT_X_TITLE;
+  const yTitle = text.yTitles?.[param] ?? DEFAULT_Y_TITLES[param];
+  const regionLabels: Record<ComparisonRegion, string> = {
+    ...DEFAULT_REGION_LABELS,
+    ...(text.regionLabels ?? {}),
+  };
+
+  // Pooled boxes per condition (recomputed only when the data or the parameter changes)
+  const conditionData = useMemo(
+    () =>
+      conditions.map((c) => ({
+        uid: c.uid,
+        boxes: computeComparisonBoxes(poolComparisonValues(c.slices, param)),
+      })),
+    [conditions, param],
+  );
+
+  const svgOptions = {
+    conditions: conditions.map((c, i) => ({ label: c.label, boxes: conditionData[i]!.boxes })),
+    xTitle,
+    yTitle,
+    regionLabels,
+    theme,
+    showOutliers,
+    showN,
+  };
+  const screenSvg = buildComparisonSvg({ ...svgOptions, interactive: true });
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || editing) return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [editing, onClose]);
+
+  useEffect(() => {
+    if (editing) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+    // Focus only when an edit starts
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing?.key]);
+
+  const labelForKey = (key: string): string => {
+    if (key === 'xTitle') return xTitle;
+    if (key === 'yTitle') return yTitle;
+    if (key.startsWith('region-')) return regionLabels[key.slice(7) as ComparisonRegion] ?? '';
+    if (key.startsWith('cond-')) return conditions[Number(key.slice(5))]?.label ?? '';
+    return '';
+  };
+
+  const handleDoubleClick = (e: React.MouseEvent) => {
+    const target = (e.target as Element).closest?.('[data-label-key]');
+    const container = graphRef.current;
+    if (!target || !container) return;
+    e.preventDefault();
+    const key = target.getAttribute('data-label-key')!;
+    const r = target.getBoundingClientRect();
+    const c = container.getBoundingClientRect();
+    const svgEl = container.querySelector('svg');
+    const svgRect = svgEl?.getBoundingClientRect();
+    // The figure may be letterboxed (max-height), so take the limiting axis
+    const scale = svgRect
+      ? Math.min(svgRect.width / COMPARISON_SVG_WIDTH, svgRect.height / COMPARISON_SVG_HEIGHT)
+      : 1;
+    const isVertical = key === 'yTitle';
+    const width = Math.max(140, isVertical ? r.height + 40 : r.width + 40);
+    const cx = r.left - c.left + r.width / 2;
+    const cy = r.top - c.top + r.height / 2;
+    const fontSize = Math.max(11, Number(target.getAttribute('font-size') ?? 13) * scale);
+    const height = fontSize + 12;
+    setEditing({
+      key,
+      value: labelForKey(key),
+      left: Math.max(0, Math.min(c.width - width, cx - width / 2)),
+      top: Math.max(0, cy - height / 2),
+      width,
+      height,
+      fontSize,
+    });
+  };
+
+  const commitEdit = () => {
+    if (!editing) return;
+    const value = editing.value.replace(/\s+/g, ' ').trim();
+    const { key } = editing;
+    setEditing(null);
+    if (key === 'xTitle') {
+      onChangeText({ ...text, xTitle: value || undefined });
+    } else if (key === 'yTitle') {
+      const yTitles = { ...(text.yTitles ?? {}) };
+      if (value) yTitles[param] = value;
+      else delete yTitles[param];
+      onChangeText({ ...text, yTitles });
+    } else if (key.startsWith('region-')) {
+      const region = key.slice(7) as ComparisonRegion;
+      const labels = { ...(text.regionLabels ?? {}) };
+      if (value) labels[region] = value;
+      else delete labels[region];
+      onChangeText({ ...text, regionLabels: labels });
+    } else if (key.startsWith('cond-')) {
+      const cond = conditions[Number(key.slice(5))];
+      if (cond) onRenameCondition(cond.uid, value && value !== cond.defaultLabel ? value : null);
+    }
+  };
+
+  const handleExport = async () => {
+    if (isExporting) return;
+    setIsExporting(true);
+    setExportError(null);
+    try {
+      const svg = buildComparisonSvg({ ...svgOptions, interactive: false });
+      await exportSpectrumGraphic(
+        svg,
+        COMPARISON_SVG_WIDTH,
+        COMPARISON_SVG_HEIGHT,
+        format,
+        `comparison_${param}_${theme}`,
+      );
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  return (
+    <div
+      className="modal-backdrop"
+      style={{ zIndex: 65 }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Comparison graph"
+      onClick={onClose}
+    >
+      <div
+        className="panel comparison-modal"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="comparison-modal-header">
+          <div style={{ fontSize: 15, fontWeight: 600 }}>
+            Comparison graph{' '}
+            <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>
+              ({conditions.length}/{MAX_COMPARISON_CONDITIONS} conditions)
+            </span>
+          </div>
+          <button type="button" className="modal-win-btn modal-win-close" title="Close (Esc)" aria-label="Close comparison graph" onClick={onClose}>
+            <IconCloseWin />
+          </button>
+        </div>
+
+        <div className="comparison-toolbar">
+          <label className="comparison-field">
+            <span className="muted">Parameter</span>
+            <select
+              aria-label="Comparison parameter"
+              value={param}
+              onChange={(e) => setParam(e.target.value as ParameterKey)}
+            >
+              <option value="shift">Shift</option>
+              <option value="fwhm">FWHM</option>
+              <option value="amplitude">Amplitude</option>
+            </select>
+          </label>
+          <label className="check-row">
+            <input type="checkbox" checked={showOutliers} onChange={(e) => setShowOutliers(e.target.checked)} />
+            Outliers
+          </label>
+          <label className="check-row">
+            <input type="checkbox" checked={showN} onChange={(e) => setShowN(e.target.checked)} />
+            Cell counts (n)
+          </label>
+          <span className="muted" style={{ fontSize: 11, marginLeft: 'auto' }}>
+            Double-click a title or condition name to edit it
+          </span>
+        </div>
+
+        <div
+          ref={graphRef}
+          className="comparison-graph"
+          style={{ background: theme === 'light' ? '#ffffff' : '#0b1220' }}
+          onDoubleClick={handleDoubleClick}
+        >
+          <div dangerouslySetInnerHTML={{ __html: screenSvg }} />
+          {editing && (
+            <input
+              ref={inputRef}
+              className="comparison-label-input"
+              aria-label="Edit label"
+              value={editing.value}
+              style={{
+                left: editing.left,
+                top: editing.top,
+                width: editing.width,
+                height: editing.height,
+                fontSize: editing.fontSize,
+              }}
+              onChange={(e) => setEditing({ ...editing, value: e.target.value })}
+              onBlur={commitEdit}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitEdit();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setEditing(null);
+                }
+              }}
+            />
+          )}
+        </div>
+
+        <div className="comparison-conditions">
+          {conditions.length === 0 ? (
+            <span className="muted">
+              Add a slice or a stack from the box-plot panel ("Add slice" / "Add stack").
+            </span>
+          ) : (
+            conditions.map((c) => (
+              <span key={c.uid} className="comparison-chip">
+                <span className="pill">{c.kind === 'stack' ? `Stack · ${c.slices.length}` : 'Slice'}</span>
+                <span>{c.label}</span>
+                <button
+                  type="button"
+                  className="small"
+                  aria-label={`Remove ${c.label} from the graph`}
+                  title="Remove from the graph"
+                  onClick={() => onRemoveCondition(c.uid)}
+                >
+                  ×
+                </button>
+              </span>
+            ))
+          )}
+          {conditions.length > 0 && (
+            <button type="button" className="small" onClick={onClearConditions} style={{ marginLeft: 'auto' }}>
+              <IconTrash size={12} /> Clear all
+            </button>
+          )}
+        </div>
+
+        <div className="comparison-export-row">
+          <div className="comparison-field">
+            <span className="muted">Theme</span>
+            <div className="segmented">
+              <button type="button" className={theme === 'light' ? 'active' : ''} onClick={() => setTheme('light')}>
+                Light
+              </button>
+              <button type="button" className={theme === 'dark' ? 'active' : ''} onClick={() => setTheme('dark')}>
+                Dark
+              </button>
+            </div>
+          </div>
+          <div className="comparison-field">
+            <span className="muted">Format</span>
+            <div className="segmented">
+              {(['png', 'svg', 'bmp', 'tiff'] as const).map((f) => (
+                <button key={f} type="button" className={format === f ? 'active' : ''} onClick={() => setFormat(f)}>
+                  {f.toUpperCase()}
+                </button>
+              ))}
+            </div>
+          </div>
+          <span className="muted" style={{ fontSize: 11, flex: 1 }}>
+            {format === 'svg'
+              ? 'Scalable vector graphic, editable in Illustrator / Inkscape.'
+              : `Raster image, ${COMPARISON_SVG_WIDTH * 2} × ${COMPARISON_SVG_HEIGHT * 2} px.`}
+          </span>
+          <button
+            type="button"
+            className="primary"
+            disabled={isExporting || conditions.length === 0}
+            onClick={() => void handleExport()}
+          >
+            <IconDownload size={13} /> {isExporting ? 'Exporting…' : `Export .${format.toUpperCase()}`}
+          </button>
+        </div>
+        {exportError && <div className="error-banner">{exportError}</div>}
+      </div>
+    </div>
+  );
+};
