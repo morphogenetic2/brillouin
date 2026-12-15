@@ -58,14 +58,24 @@ function portableClassicHtmlPlugin(): Plugin {
   };
 }
 
+/**
+ * Files of app/help that make up the published manual. app/help is also an Obsidian vault
+ * (.obsidian/, notes .md, pasted images/), so only this allowlist is copied into dist/help:
+ * anything else added to the folder stays private unless it is listed here.
+ */
+const HELP_PUBLISHED = ['index.html', 'img'];
+
 /** Copies the standalone illustrated manual (app/help) into dist/help. */
 function helpManualPlugin(): Plugin {
   return {
     name: 'copy-help-manual',
     apply: 'build',
     closeBundle() {
-      const src = fileURLToPath(new URL('./help', import.meta.url));
-      if (existsSync(src)) cpSync(src, fileURLToPath(new URL('./dist/help', import.meta.url)), { recursive: true });
+      for (const name of HELP_PUBLISHED) {
+        const src = fileURLToPath(new URL(`./help/${name}`, import.meta.url));
+        const dst = fileURLToPath(new URL(`./dist/help/${name}`, import.meta.url));
+        if (existsSync(src)) cpSync(src, dst, { recursive: true });
+      }
     },
   };
 }
