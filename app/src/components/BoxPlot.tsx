@@ -239,7 +239,7 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
               type="button"
               className="small"
               onClick={onOpenComparison}
-              title="Compare up to four slices or stacks (FG, FG + BG, BG) and export the figure"
+              title="Compare up to four slices or stacks (Foreground and Background) and export the figure"
             >
               Open comparison graph{comparisonCount > 0 ? ` (${comparisonCount})` : ''}
             </button>

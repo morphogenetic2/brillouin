@@ -39,7 +39,6 @@ export const DEFAULT_Y_TITLES: Record<ParameterKey, string> = {
 export const DEFAULT_X_TITLE = 'Condition';
 export const DEFAULT_REGION_LABELS: Record<ComparisonRegion, string> = {
   fg: 'Foreground',
-  all: 'FG + BG',
   bg: 'Background',
 };
 

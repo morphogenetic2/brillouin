@@ -156,7 +156,7 @@ describe('comparison set', () => {
     expect(collectRegionValues(values, regions)).toEqual({ fg: [1], bg: [2, 6] });
   });
 
-  it('pools stack slices and builds FG, FG + BG and BG boxes', () => {
+  it('pools stack slices and builds separate FG and BG boxes', () => {
     const s1 = { maps: mapsOf([1, 2, 10]), regions: Uint8Array.from([F, F, B]) };
     const s2 = { maps: mapsOf([3, 20, 30]), regions: Uint8Array.from([F, B, B]) };
     const noRegions = { maps: mapsOf([99]), regions: null };
@@ -168,8 +168,7 @@ describe('comparison set', () => {
     expect(boxes.fg.n).toBe(3);
     expect(boxes.fg.median).toBe(2);
     expect(boxes.bg.median).toBe(20);
-    expect(boxes.all.n).toBe(6);
-    expect(boxes.all.median).toBe(6.5);
+    expect(Object.keys(boxes).sort()).toEqual(['bg', 'fg']);
 
     const fwhm = computeComparisonBoxes(poolComparisonValues([s1, s2], 'fwhm'));
     expect(fwhm.fg.median).toBe(4);
@@ -179,7 +178,6 @@ describe('comparison set', () => {
     const onlyBg = { maps: mapsOf([5, 6]), regions: Uint8Array.from([B, B]) };
     const boxes = computeComparisonBoxes(poolComparisonValues([onlyBg], 'shift'));
     expect(boxes.fg.n).toBe(0);
-    expect(boxes.all.n).toBe(2);
     expect(boxes.bg.n).toBe(2);
   });
 });
@@ -187,8 +185,8 @@ describe('comparison set', () => {
 describe('regions shown per condition', () => {
   const boxes = (fg: number[], bg: number[]) => computeComparisonBoxes({ fg, bg });
 
-  it('shows FG + BG only when both regions have cells', () => {
-    expect(regionsToShow(boxes([1, 2], [3, 4]))).toEqual(['fg', 'all', 'bg']);
+  it('shows FG and BG when segmented, never a pooled FG + BG box', () => {
+    expect(regionsToShow(boxes([1, 2], [3, 4]))).toEqual(['fg', 'bg']);
     expect(regionsToShow(boxes([], [3, 4]))).toEqual(['bg']);
     expect(regionsToShow(boxes([1, 2], []))).toEqual(['fg']);
     expect(regionsToShow(boxes([], []))).toEqual([]);
@@ -199,7 +197,7 @@ describe('regions shown per condition', () => {
       conditions: [{ label: 'Unsegmented', boxes: boxes([], [5, 6, 7]) }],
       xTitle: 'Condition',
       yTitle: 'Shift (GHz)',
-      regionLabels: { fg: 'Foreground', all: 'FG + BG', bg: 'Background' },
+      regionLabels: { fg: 'Foreground', bg: 'Background' },
       theme: 'light',
     });
     expect(svg.match(/fill-opacity="0.18"/g)?.length).toBe(1);
@@ -218,7 +216,7 @@ describe('comparison SVG', () => {
     ],
     xTitle: 'Condition',
     yTitle: 'Shift (GHz)',
-    regionLabels: { fg: 'Foreground', all: 'FG + BG', bg: 'Background' },
+    regionLabels: { fg: 'Foreground', bg: 'Background' },
     theme: 'light' as const,
   };
 
@@ -231,17 +229,24 @@ describe('comparison SVG', () => {
     expect(svg).toContain('>n=5<');
     expect(svg).toContain('Arial');
     expect(svg).not.toContain('data-label-key');
-    // Control: FG, FG + BG, BG; Drug has no Foreground, so Background only
-    expect(svg.match(/fill-opacity="0.18"/g)?.length).toBe(4);
+    // Control: FG and BG; Drug has no Foreground, so Background only
+    expect(svg.match(/fill-opacity="0.18"/g)?.length).toBe(3);
   });
 
   it('marks editable labels only in interactive mode and follows the theme', () => {
     const svg = buildComparisonSvg({ ...base, interactive: true, theme: 'dark' });
-    for (const k of ['xTitle', 'yTitle', 'cond-0', 'cond-1', 'region-fg']) {
+    for (const k of ['xTitle', 'yTitle', 'cond-0', 'cond-1', 'region-fg', 'region-bg']) {
       expect(svg).toContain(`data-label-key="${k}"`);
     }
     expect(svg).toContain('#0b1220');
     expect(buildComparisonSvg(base)).toContain('#ffffff');
+  });
+
+  it('draws renamed region labels in the legend', () => {
+    const svg = buildComparisonSvg({ ...base, regionLabels: { fg: 'Cells', bg: 'Hydrogel' } });
+    expect(svg).toContain('>Cells<');
+    expect(svg).toContain('>Hydrogel<');
+    expect(svg).not.toContain('>Foreground<');
   });
 
   it('can hide outliers and counts', () => {

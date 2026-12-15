@@ -297,7 +297,7 @@
   <div class="pills">
     <span class="pill">🔒 <b>Runs in your browser</b> · your data never leaves your computer</span>
     <span class="pill">📁 <b>No install</b> · one web page</span>
-    <span class="pill">🧊 <b>Single slices or whole z-stacks</b></span>
+    <span class="pill">🧊 <b>Single slices or whole z-stacks, even multiple stacks at once</b></span>
   </div>
   <figure>
     <img src="img/overview-shift.webp" alt="The Brillouin Map Analyzer with a z-stack loaded and a spheroid segmented on the Shift map" width="2400" height="1500" />
@@ -708,7 +708,7 @@
 
   <figure>
     <img src="img/comparison-light.webp" alt="The comparison graph window" width="1476" height="1221" />
-    <figcaption>Three conditions: one slice and two whole stacks. Each shows Foreground, FG + BG combined, and Background.</figcaption>
+    <figcaption>Three conditions: one slice and two whole stacks. Each shows a Foreground and a Background box.</figcaption>
   </figure>
 
   <h3>Building the graph</h3>
@@ -720,7 +720,7 @@
 
   <h3>What is drawn</h3>
   <ul>
-    <li>If a condition has both regions: <span class="chip fg"><i></i>Foreground</span>, <span class="chip" style="color:#c4b5fd"><i style="background:#a78bfa"></i>FG + BG</span> and <span class="chip bg"><i></i>Background</span>.</li>
+    <li>If a condition has both regions (it is segmented): <span class="chip fg"><i></i>Foreground</span> and <span class="chip bg"><i></i>Background</span>. Excluded cells are never counted.</li>
     <li>If it has no Foreground (not segmented yet): only Background. If it has only Foreground: only Foreground.</li>
     <li><em>n</em> under each box is the number of cells. Untick <span class="ui">Outliers</span> or <span class="ui">Cell counts (n)</span> for a cleaner figure.</li>
   </ul>

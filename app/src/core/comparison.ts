@@ -1,6 +1,7 @@
 /**
  * Comparison box-plot graph: up to four conditions (a slice or a whole stack each), every one
- * shown as Foreground only, Foreground + Background and Background only.
+ * shown as a Foreground and a Background box (only the regions it has cells in; Excluded cells
+ * never count).
  *
  * Quartiles cannot be pooled, so boxes are recomputed from the raw finite cell values
  * (`maps[param]` against `regions`); a stack entry pools the values of all its slices.
@@ -12,8 +13,8 @@ import { RegionCode, type BoxPlotStats, type ParameterKey } from './types';
 
 export const MAX_COMPARISON_CONDITIONS = 4;
 
-export type ComparisonRegion = 'fg' | 'all' | 'bg';
-export const COMPARISON_REGIONS: readonly ComparisonRegion[] = ['fg', 'all', 'bg'];
+export type ComparisonRegion = 'fg' | 'bg';
+export const COMPARISON_REGIONS: readonly ComparisonRegion[] = ['fg', 'bg'];
 
 export interface ComparisonEntry {
   /** Unique id of this entry inside the comparison set. */
@@ -83,13 +84,13 @@ export function poolComparisonValues(
 }
 
 /**
- * Regions a condition actually has: FG + BG only when both Foreground and Background cells exist,
- * otherwise just the one region that is there (an unsegmented slice is Background only).
+ * Regions a condition actually has: Foreground and Background when it is segmented, otherwise
+ * just the one region that is there (an unsegmented slice is Background only).
  */
 export function regionsToShow(boxes: Record<ComparisonRegion, BoxPlotStats>): ComparisonRegion[] {
   const hasFg = boxes.fg.n > 0;
   const hasBg = boxes.bg.n > 0;
-  if (hasFg && hasBg) return ['fg', 'all', 'bg'];
+  if (hasFg && hasBg) return ['fg', 'bg'];
   if (hasFg) return ['fg'];
   if (hasBg) return ['bg'];
   return [];
@@ -98,7 +99,6 @@ export function regionsToShow(boxes: Record<ComparisonRegion, BoxPlotStats>): Co
 export function computeComparisonBoxes(pool: RegionValues): Record<ComparisonRegion, BoxPlotStats> {
   return {
     fg: computeBoxPlotStats(pool.fg),
-    all: computeBoxPlotStats(pool.fg.concat(pool.bg)),
     bg: computeBoxPlotStats(pool.bg),
   };
 }
@@ -137,7 +137,7 @@ export function comparisonPalette(theme: SpectrumExportTheme) {
         grid: '#e5e7eb',
         text: '#111827',
         muted: '#4b5563',
-        regions: { fg: '#15803d', all: '#7c3aed', bg: '#1d4ed8' } as Record<ComparisonRegion, string>,
+        regions: { fg: '#15803d', bg: '#1d4ed8' } as Record<ComparisonRegion, string>,
       }
     : {
         bg: '#0b1220',
@@ -145,7 +145,7 @@ export function comparisonPalette(theme: SpectrumExportTheme) {
         grid: '#1e293b',
         text: '#f1f5f9',
         muted: '#94a3b8',
-        regions: { fg: '#22c55e', all: '#a78bfa', bg: '#3b82f6' } as Record<ComparisonRegion, string>,
+        regions: { fg: '#22c55e', bg: '#3b82f6' } as Record<ComparisonRegion, string>,
       };
 }
 
