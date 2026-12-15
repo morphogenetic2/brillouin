@@ -67,6 +67,11 @@ npm run build       # builds worker bundle + single-file dist/index.html
 npm run dev         # local Vite dev server
 ```
 
+### User Manual Screenshots
+- The manual lives in `app/help/` (`index.html` + `img/*.webp`) and is copied into `dist/help/` by `npm run build`.
+- Screenshots are taken with Playwright (headless Edge) by the scripts in `app/scripts/manual/`, using the real `testdata/brillouin_test_data/testdata` dataset (git-ignored; Spectra folders are skipped in a temp copy). `common.mjs` has the shared helpers, `explore.mjs` dumps the slice list + a PNG, and one script per manual figure writes into `help/img/` (e.g. `comparison.mjs`).
+- When a feature's UI changes: `npm run build`, run (or add) its script from `app/`, update the `<img width height>` it logs in `help/index.html`, then `npm run build` again so `dist/help` matches.
+
 ### Cloudflare Deployment
 - Automatic **Cloudflare Workers Builds** deploys `app/dist` to `https://brillouin.denovo31.workers.dev` on every push to `main` (root path: `app`, build: `npm run typecheck && npm test && npm run build`, deploy: `npx cf deploy ./dist`).
 - Dry-run locally from `app/`: `npx cf deploy ./dist --dry-run`.
