@@ -2256,3 +2256,16 @@ button.workflow-step-btn:hover:not(:disabled) {
   width: 100%;
   box-sizing: border-box;
 }
+
+.help-manual-link {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: none;
+  padding: 4px 10px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  border-radius: 6px;
+}
+.help-manual-link:hover {
+  background: rgba(56, 189, 248, 0.12);
+}

@@ -38,9 +38,14 @@ export const HelpModal: React.FC<HelpModalProps> = ({ initialTab = 'workflow', o
             <span style={{ fontSize: 14, fontWeight: 600 }}>Brillouin Map Analyzer — Guide</span>
             <span className="version-tag">v{APP_VERSION}</span>
           </div>
-          <button type="button" className="small" onClick={onClose}>
-            Close (Esc)
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <a className="help-manual-link" href="help/index.html" target="_blank" rel="noopener">
+              Open the full illustrated manual ↗
+            </a>
+            <button type="button" className="small" onClick={onClose}>
+              Close (Esc)
+            </button>
+          </div>
         </div>
 
         <div className="help-modal-tabs" role="tablist" aria-label="Help sections">
