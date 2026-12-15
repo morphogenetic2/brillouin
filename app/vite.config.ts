@@ -1,5 +1,7 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { cpSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 /**
  * Produces a portable classic-script static build in dist/index.html that runs
@@ -56,9 +58,21 @@ function portableClassicHtmlPlugin(): Plugin {
   };
 }
 
+/** Copies the standalone illustrated manual (app/help) into dist/help. */
+function helpManualPlugin(): Plugin {
+  return {
+    name: 'copy-help-manual',
+    apply: 'build',
+    closeBundle() {
+      const src = fileURLToPath(new URL('./help', import.meta.url));
+      if (existsSync(src)) cpSync(src, fileURLToPath(new URL('./dist/help', import.meta.url)), { recursive: true });
+    },
+  };
+}
+
 export default defineConfig({
   base: './',
-  plugins: [react(), portableClassicHtmlPlugin()],
+  plugins: [react(), portableClassicHtmlPlugin(), helpManualPlugin()],
   build: {
     outDir: 'dist',
     emptyOutDir: true,

@@ -63,3 +63,32 @@ export function buildBatchPlan(
     };
   });
 }
+
+export interface BatchPlanSummary {
+  /** Slices (other than the template slice) whose settings the batch replaces. */
+  settingsCopied: number;
+  /** Slices the batch segments with Otsu. */
+  otsu: number;
+  /** Slices that already have a mask the batch leaves as it is. */
+  keptSegmented: number;
+}
+
+/** Counts what a Run batch plan will do, for the preview line under the button. */
+export function summarizeBatchPlan(
+  slices: readonly BatchSliceInput[],
+  plan: readonly BatchPlanItem[],
+  templateId: string | null,
+): BatchPlanSummary {
+  const byId = new Map(slices.map((s) => [s.id, s] as const));
+  let settingsCopied = 0;
+  let otsu = 0;
+  let keptSegmented = 0;
+  for (const item of plan) {
+    const s = byId.get(item.id);
+    if (!s) continue;
+    if (item.runOtsu) otsu++;
+    else if (s.ops.length > 0) keptSegmented++;
+    if (item.id !== templateId && (!s.touched || item.runOtsu)) settingsCopied++;
+  }
+  return { settingsCopied, otsu, keptSegmented };
+}

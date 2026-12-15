@@ -26,6 +26,12 @@ export interface StatsTabContentProps {
   boxPlotParam: ParameterKey;
   onChangeBoxPlotParam: (p: ParameterKey) => void;
   onRetry: () => void;
+  sliceName?: string | null;
+  stackName?: string | null;
+  comparisonCount?: number;
+  onAddSliceToComparison?: () => void;
+  onAddStackToComparison?: () => void;
+  onOpenComparison?: () => void;
 }
 
 export const StatsTabContent: React.FC<StatsTabContentProps> = ({
@@ -38,6 +44,12 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
   boxPlotParam,
   onChangeBoxPlotParam,
   onRetry,
+  sliceName,
+  stackName,
+  comparisonCount,
+  onAddSliceToComparison,
+  onAddStackToComparison,
+  onOpenComparison,
 }) => {
   const fmtMeanSd = (
     mean: number | undefined,
@@ -134,6 +146,12 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
         stats={stats}
         selectedParam={boxPlotParam}
         onSelectParam={onChangeBoxPlotParam}
+        sliceName={sliceName}
+        stackName={stackName}
+        comparisonCount={comparisonCount}
+        onAddSliceToComparison={hasSelectedSlice ? onAddSliceToComparison : undefined}
+        onAddStackToComparison={hasSelectedSlice ? onAddStackToComparison : undefined}
+        onOpenComparison={onOpenComparison}
       />
     </div>
   );

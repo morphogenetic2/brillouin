@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { buildBatchPlan } from './core/batch';
+import { buildBatchPlan, summarizeBatchPlan } from './core/batch';
 import { buildCellsCsv, buildResultsCsv } from './core/exports';
 import { computeAutoFitCentreFrame, frameAtFitCentre } from './core/geometry';
 import {
@@ -15,6 +15,21 @@ import {
 } from './core/maskOps';
 import { discoverAcquisitions, type DiscoveredAcquisition, type InputFileItem } from './core/parsers';
 import { parseSession, serializeSession } from './core/session';
+import {
+  addComparisonEntry,
+  MAX_COMPARISON_CONDITIONS,
+  type ComparisonEntry,
+} from './core/comparison';
+import {
+  EMPTY_DISPLAY_NAMES,
+  pruneSliceNames,
+  renameSlice,
+  renameStack,
+  sliceDisplayName,
+  sortByLoadOrder,
+  stackDisplayName,
+  type DisplayNames,
+} from './core/displayNames';
 import {
   formatStackGrid,
   formatStackPosition,
@@ -72,6 +87,12 @@ import { ExportsPanel, ResultsPanel, StatsTabContent } from './components/Result
 import { SpectrumModal, type SpectrumPointContext } from './components/SpectrumModal';
 import { ToolsPanel } from './components/ToolsPanel';
 import { Voxel3DModal } from './components/Voxel3DModal';
+import {
+  ComparisonModal,
+  type ComparisonConditionInput,
+  type ComparisonGraphText,
+} from './components/ComparisonModal';
+import { RenameDialog } from './components/RenameDialog';
 import {
   downloadTextFile,
   exportCroppedBfPng,
@@ -177,6 +198,20 @@ export const App: React.FC = () => {
     setDismissBfHighlightKey((k) => k + 1);
   }, []);
   const [lockStackScale, setLockStackScale] = useState(true);
+  // User display names (cosmetic; slice ids stay the folder names so sessions keep matching)
+  const [displayNames, setDisplayNames] = useState<DisplayNames>(EMPTY_DISPLAY_NAMES);
+  const [renameDialog, setRenameDialog] = useState<{
+    title: string;
+    hint?: string;
+    initialValue: string;
+    defaultName: string;
+    onSubmit: (name: string) => void;
+  } | null>(null);
+  // Comparison graph: up to four slices / stacks, resolved against the live slices when shown
+  const [comparisonEntries, setComparisonEntries] = useState<ComparisonEntry[]>([]);
+  const [showComparison, setShowComparison] = useState(false);
+  const [comparisonText, setComparisonText] = useState<ComparisonGraphText>({});
+  const comparisonUidRef = useRef(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -372,10 +407,113 @@ export const App: React.FC = () => {
   const activeStackIdsRef = useRef<readonly string[]>([]);
   activeStackIdsRef.current = activeStack?.sliceIds ?? [];
   const activeStackName = activeStack
-    ? activeStack.index > 0
-      ? activeStack.label
+    ? activeStack.index > 0 || stackMode === 'single'
+      ? stackDisplayName(activeStack, displayNames)
       : 'this single scan'
     : 'stack';
+
+  /** Stacks that can be named / compared as a whole (multi-slice stacks, or the whole folder). */
+  const isNamedStack = useCallback(
+    (st: SliceStack | null | undefined): st is SliceStack =>
+      Boolean(st && (st.index > 0 || stackMode === 'single')),
+    [stackMode],
+  );
+
+  const openRenameSlice = useCallback(
+    (sliceId: string) => {
+      setRenameDialog({
+        title: `Rename slice ${sliceDisplayName(sliceId, displayNames)}`,
+        hint: `Folder: ${sliceId}`,
+        initialValue: displayNames.slices[sliceId] ?? '',
+        defaultName: sliceId,
+        onSubmit: (name) => setDisplayNames((prev) => renameSlice(prev, sliceId, name)),
+      });
+    },
+    [displayNames],
+  );
+
+  const openRenameStack = useCallback(
+    (st: SliceStack) => {
+      const byId = new Map(slicesRef.current.map((s) => [s.id, s] as const));
+      const loadOrder = sortByLoadOrder(
+        st.sliceIds
+          .map((id) => byId.get(id))
+          .filter((s): s is SliceRecord => s !== undefined)
+          .map((s) => ({ id: s.id, timestampMs: s.timestampMs, suffix: s.suffix })),
+      );
+      setRenameDialog({
+        title: `Rename ${stackDisplayName(st, displayNames)}`,
+        hint: `Its ${loadOrder.length} slices become “name 1” … “name ${loadOrder.length}” in load order.`,
+        initialValue: displayNames.stacks[st.key] ?? '',
+        defaultName: st.label,
+        onSubmit: (name) => setDisplayNames((prev) => renameStack(prev, st.key, loadOrder, name)),
+      });
+    },
+    [displayNames],
+  );
+
+  const pushComparisonEntry = useCallback(
+    (entry: Omit<ComparisonEntry, 'uid'>, name: string) => {
+      const uid = `cmp-${++comparisonUidRef.current}`;
+      const { entries, result } = addComparisonEntry(comparisonEntries, { ...entry, uid });
+      if (result === 'duplicate') {
+        showToast(`${name} is already in the graph`);
+        return;
+      }
+      if (result === 'full') {
+        showToast(`The comparison graph holds up to ${MAX_COMPARISON_CONDITIONS} conditions`);
+        return;
+      }
+      setComparisonEntries(entries);
+      showToast(`${name} added to the graph`);
+    },
+    [comparisonEntries, showToast],
+  );
+
+  const addSliceToComparison = useCallback(
+    (sliceId: string) => {
+      pushComparisonEntry(
+        { kind: 'slice', sourceKey: sliceId, sliceIds: [sliceId] },
+        sliceDisplayName(sliceId, displayNames),
+      );
+    },
+    [pushComparisonEntry, displayNames],
+  );
+
+  const addStackToComparison = useCallback(
+    (st: SliceStack) => {
+      pushComparisonEntry(
+        { kind: 'stack', sourceKey: st.key, sliceIds: [...st.sliceIds] },
+        stackDisplayName(st, displayNames),
+      );
+    },
+    [pushComparisonEntry, displayNames],
+  );
+
+  const comparisonConditions = useMemo<ComparisonConditionInput[]>(() => {
+    if (!showComparison) return [];
+    const byId = new Map(slices.map((s) => [s.id, s] as const));
+    const out: ComparisonConditionInput[] = [];
+    for (const e of comparisonEntries) {
+      const members = e.sliceIds
+        .map((id) => byId.get(id))
+        .filter((s): s is SliceRecord => s !== undefined);
+      if (members.length === 0) continue;
+      const st = e.kind === 'stack' ? stacks.find((x) => x.key === e.sourceKey) : undefined;
+      const defaultLabel =
+        e.kind === 'stack'
+          ? (displayNames.stacks[e.sourceKey] ?? st?.label ?? 'Stack')
+          : sliceDisplayName(e.sourceKey, displayNames);
+      out.push({
+        uid: e.uid,
+        kind: e.kind,
+        label: e.labelOverride ?? defaultLabel,
+        defaultLabel,
+        slices: members.map((m) => ({ maps: m.maps, regions: m.regions })),
+      });
+    }
+    return out;
+  }, [showComparison, comparisonEntries, slices, stacks, displayNames]);
 
   // Keep the selected slice visible: expand its stack block when selection moves into it
   useEffect(() => {
@@ -957,6 +1095,9 @@ export const App: React.FC = () => {
       }
       slicesRef.current = loaded;
       setSlices(loaded);
+      // A new folder replaces every dataset: names and comparison conditions start fresh
+      setDisplayNames(EMPTY_DISPLAY_NAMES);
+      setComparisonEntries([]);
       selectSingleSlice(firstSlice?.id ?? null);
     } catch (err) {
       setSessionMessage(`Failed to load folder: ${err instanceof Error ? err.message : String(err)}`);
@@ -1279,14 +1420,14 @@ export const App: React.FC = () => {
       }
 
       if (e.key === 'F1' || (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey)) {
-        if (!show3DModal && !spectrumCell) {
+        if (!show3DModal && !spectrumCell && !showComparison && !renameDialog) {
           e.preventDefault();
           setShowHelpModal((v) => !v);
         }
         return;
       }
 
-      if (show3DModal || spectrumCell || showHelpModal) return;
+      if (show3DModal || spectrumCell || showHelpModal || showComparison || renameDialog) return;
 
       const key = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && key === 'z') {
@@ -1360,6 +1501,8 @@ export const App: React.FC = () => {
     spectrumCell,
     showHelpModal,
     confirmDialog,
+    showComparison,
+    renameDialog,
     isBusy,
   ]);
 
@@ -1768,7 +1911,11 @@ export const App: React.FC = () => {
       map[s.id] = entry;
     }
     downloadTextFile(
-      serializeSession(map, { dismissBf, stackMode }),
+      serializeSession(map, {
+        dismissBf,
+        stackMode,
+        displayNames: pruneSliceNames(displayNames, new Set(slices.map((s) => s.id))),
+      }),
       'brillouin_session.json',
       'application/json',
     );
@@ -1793,6 +1940,9 @@ export const App: React.FC = () => {
   const restoreSession = async (session: ReturnType<typeof parseSession>) => {
     if (session.stackMode) {
       setStackMode(session.stackMode);
+    }
+    if (session.displayNames) {
+      setDisplayNames(session.displayNames);
     }
     const dismissBfChanged =
       typeof session.dismissBf === 'boolean' && session.dismissBf !== dismissBfRef.current;
@@ -2256,6 +2406,29 @@ export const App: React.FC = () => {
           },
         },
         {
+          label: 'Rename slice…',
+          dividerBefore: true,
+          disabled: selCount > 1,
+          onClick: () => openRenameSlice(sliceId),
+        },
+        ...(() => {
+          const st = stackBySliceId.get(sliceId);
+          if (!isNamedStack(st)) return [];
+          const name = stackDisplayName(st, displayNames);
+          return [
+            { label: `Rename stack ${name}…`, onClick: () => openRenameStack(st) },
+            {
+              label: `Add ${name} to comparison graph`,
+              onClick: () => addStackToComparison(st),
+            },
+          ];
+        })(),
+        {
+          label: 'Add slice to comparison graph',
+          disabled: selCount > 1,
+          onClick: () => addSliceToComparison(sliceId),
+        },
+        {
           label: `Select all (${allSlices.length})`,
           dividerBefore: true,
           disabled: selCount === allSlices.length,
@@ -2352,7 +2525,20 @@ export const App: React.FC = () => {
 
       setContextMenu({ x: e.clientX, y: e.clientY, items });
     },
-    [isBusy, flaggedIds, commitOps, showToast, removeSlicesByIds],
+    [
+      isBusy,
+      flaggedIds,
+      commitOps,
+      showToast,
+      removeSlicesByIds,
+      stackBySliceId,
+      isNamedStack,
+      displayNames,
+      openRenameSlice,
+      openRenameStack,
+      addSliceToComparison,
+      addStackToComparison,
+    ],
   );
 
   const activeSpectrumContext = useMemo((): {
@@ -2424,11 +2610,35 @@ export const App: React.FC = () => {
     });
   }, [selectedSlice, selectedMeta, selectedMapOnly]);
 
+  // Preview of what Run batch will do (shown under the button)
+  const batchPreview = useMemo(() => {
+    if (!selectedSlice || batchScopeIds.length === 0) return null;
+    const scope = new Set(batchScopeIds);
+    const inputs = slices
+      .filter((s) => scope.has(s.id))
+      .map((s) => ({
+        id: s.id,
+        ops: s.ops,
+        touched: s.touched,
+        autoSegmented: s.autoSegmented,
+        settings: s.settings,
+      }));
+    const plan = buildBatchPlan(inputs, {
+      segmentUntouchedWithOtsu,
+      templateSettings: selectedSlice.settings,
+    });
+    return {
+      templateName: sliceDisplayName(selectedSlice.id, displayNames),
+      ...summarizeBatchPlan(inputs, plan, selectedSlice.id),
+    };
+  }, [selectedSlice, batchScopeIds, slices, segmentUntouchedWithOtsu, displayNames]);
+
   const summaryRows = useMemo(
     () =>
       // Z profiles and the summary table describe the active stack only
       activeStackSlices.map((s) => ({
         id: s.id,
+        displayName: sliceDisplayName(s.id, displayNames),
         timestampMs: s.timestampMs,
         suffix: s.suffix,
         zAbs: s.zAbs,
@@ -2436,7 +2646,7 @@ export const App: React.FC = () => {
         hasUsableBf: sliceHasUsableBf(s),
         stats: s.stats,
       })),
-    [activeStackSlices, sliceMeta],
+    [activeStackSlices, sliceMeta, displayNames],
   );
 
   return (
@@ -2598,7 +2808,7 @@ export const App: React.FC = () => {
                       >
                         <div className="slice-item-top">
                           <span className="slice-name" title={s.id}>
-                            {s.id}
+                            {sliceDisplayName(s.id, displayNames)}
                           </span>
                           <span className={`pill pill-${m.status}`}>{SLICE_STATUS_LABEL[m.status]}</span>
                         </div>
@@ -2652,12 +2862,26 @@ export const App: React.FC = () => {
                           type="button"
                           className="stack-header"
                           aria-expanded={!collapsed}
-                          title={`${st.label}: ${formatStackPosition(st)} · ${formatStackGrid(st)}`}
+                          title={`${stackDisplayName(st, displayNames)}: ${formatStackPosition(st)} · ${formatStackGrid(st)} • Right-click to rename`}
                           onClick={() => toggleCollapsed(st.key)}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setContextMenu({
+                              x: e.clientX,
+                              y: e.clientY,
+                              items: [
+                                { label: `Rename ${stackDisplayName(st, displayNames)}…`, onClick: () => openRenameStack(st) },
+                                {
+                                  label: `Add ${stackDisplayName(st, displayNames)} to comparison graph`,
+                                  onClick: () => addStackToComparison(st),
+                                },
+                              ],
+                            });
+                          }}
                         >
                           <span className="stack-header-top">
                             <span className="stack-chevron">{collapsed ? '▸' : '▾'}</span>
-                            <span className="stack-name">{st.label}</span>
+                            <span className="stack-name">{stackDisplayName(st, displayNames)}</span>
                             <span className="stack-count mono">{st.sliceIds.length}</span>
                           </span>
                           <span className="stack-sub mono">
@@ -2732,7 +2956,10 @@ export const App: React.FC = () => {
                     title={`Only the ${activeStackSlices.length} slice(s) of ${activeStackName}`}
                     onClick={() => setBatchScope('stack')}
                   >
-                    {activeStack && activeStack.index > 0 ? activeStack.label : 'This scan'} (
+                    {activeStack && activeStack.index > 0
+                      ? stackDisplayName(activeStack, displayNames)
+                      : 'This scan'}{' '}
+                    (
                     {activeStackSlices.length})
                   </button>
                   <button
@@ -2792,6 +3019,27 @@ export const App: React.FC = () => {
                 Cancel
               </button>
             </div>
+            {batchPreview && (
+              <div className="muted" style={{ fontSize: 11 }} aria-live="polite">
+                Settings from{' '}
+                <span style={{ color: 'var(--text-primary)' }}>{batchPreview.templateName}</span>
+                {' → '}
+                {batchPreview.settingsCopied} untouched slice
+                {batchPreview.settingsCopied === 1 ? '' : 's'}
+                {segmentUntouchedWithOtsu && (
+                  <>
+                    {' · '}
+                    {batchPreview.otsu} will be segmented with Otsu
+                  </>
+                )}
+                {batchPreview.keptSegmented > 0 && (
+                  <>
+                    {' · '}
+                    {batchPreview.keptSegmented} with a mask kept as is
+                  </>
+                )}
+              </div>
+            )}
             {batchProgress && (
               <div>
                 <div className="muted mono">
@@ -3021,7 +3269,9 @@ export const App: React.FC = () => {
             isBusy={isBusy}
             isLoading={isLoadingFolder}
             loadProgress={loadProgress}
-            isModalOpen={Boolean(show3DModal || spectrumCell || showHelpModal || confirmDialog)}
+            isModalOpen={Boolean(
+              show3DModal || spectrumCell || showHelpModal || confirmDialog || showComparison || renameDialog,
+            )}
             onChangeRegionOpacity={setRegionOpacity}
             onChangeMapOpacity={setMapOpacity}
             onSelectParamMap={setActiveViewerParamMap}
@@ -3125,6 +3375,16 @@ export const App: React.FC = () => {
                   boxPlots={selectedSlice?.boxPlots ?? null}
                   boxPlotParam={boxPlotParam}
                   onChangeBoxPlotParam={setBoxPlotParam}
+                  sliceName={selectedSlice ? sliceDisplayName(selectedSlice.id, displayNames) : null}
+                  stackName={isNamedStack(activeStack) ? stackDisplayName(activeStack, displayNames) : null}
+                  comparisonCount={comparisonEntries.length}
+                  onAddSliceToComparison={() => {
+                    if (selectedSlice) addSliceToComparison(selectedSlice.id);
+                  }}
+                  onAddStackToComparison={() => {
+                    if (isNamedStack(activeStack)) addStackToComparison(activeStack);
+                  }}
+                  onOpenComparison={() => setShowComparison(true)}
                   onRetry={() => {
                     if (!selectedSlice) return;
                     void runAnalyzeForSlice(selectedSlice.id);
@@ -3267,8 +3527,10 @@ export const App: React.FC = () => {
       <ResultsPanel
         title={
           activeStack && activeStack.index > 0
-            ? `${activeStack.label} · ${formatStackPosition(activeStack)}`
-            : undefined
+            ? `${stackDisplayName(activeStack, displayNames)} · ${formatStackPosition(activeStack)}`
+            : activeStack && stackMode === 'single'
+              ? stackDisplayName(activeStack, displayNames)
+              : undefined
         }
         summaryRows={summaryRows}
         selectedSliceId={selectedId}
@@ -3291,6 +3553,43 @@ export const App: React.FC = () => {
             );
           }}
           onClose={() => setShow3DModal(false)}
+        />
+      )}
+
+      {showComparison && (
+        <ComparisonModal
+          conditions={comparisonConditions}
+          initialParam={boxPlotParam}
+          text={comparisonText}
+          onChangeText={setComparisonText}
+          onRenameCondition={(uid, label) =>
+            setComparisonEntries((prev) =>
+              prev.map((e) => {
+                if (e.uid !== uid) return e;
+                const { labelOverride: _old, ...rest } = e;
+                return label ? { ...rest, labelOverride: label } : rest;
+              }),
+            )
+          }
+          onRemoveCondition={(uid) =>
+            setComparisonEntries((prev) => prev.filter((e) => e.uid !== uid))
+          }
+          onClearConditions={() => setComparisonEntries([])}
+          onClose={() => setShowComparison(false)}
+        />
+      )}
+
+      {renameDialog && (
+        <RenameDialog
+          title={renameDialog.title}
+          hint={renameDialog.hint}
+          initialValue={renameDialog.initialValue}
+          defaultName={renameDialog.defaultName}
+          onSubmit={(name) => {
+            renameDialog.onSubmit(name);
+            setRenameDialog(null);
+          }}
+          onCancel={() => setRenameDialog(null)}
         />
       )}
 

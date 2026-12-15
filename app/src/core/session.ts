@@ -1,3 +1,4 @@
+import { isEmptyDisplayNames, readDisplayNames, type DisplayNames } from './displayNames';
 import {
   DEFAULT_SLICE_SETTINGS,
   type FrameRect,
@@ -257,13 +258,20 @@ function validateFrame(raw: unknown): FrameRect | null {
 
 export function serializeSession(
   slices: Record<string, SessionSliceEntry>,
-  options?: { dismissBf?: boolean; stackMode?: 'position' | 'single' },
+  options?: {
+    dismissBf?: boolean;
+    stackMode?: 'position' | 'single';
+    displayNames?: DisplayNames;
+  },
 ): string {
   const payload: SessionFile = {
     version: 1,
     baseRegion: 'background',
     ...(options?.dismissBf !== undefined ? { dismissBf: options.dismissBf } : {}),
     ...(options?.stackMode !== undefined ? { stackMode: options.stackMode } : {}),
+    ...(options?.displayNames && !isEmptyDisplayNames(options.displayNames)
+      ? { displayNames: options.displayNames }
+      : {}),
     slices,
   };
   return JSON.stringify(payload, null, 2);
@@ -385,6 +393,11 @@ export function parseSession(jsonText: string): SessionFile {
     ...(root.stackMode === 'position' || root.stackMode === 'single'
       ? { stackMode: root.stackMode }
       : {}),
+    ...(() => {
+      if (root.displayNames === undefined) return {};
+      const names = readDisplayNames(root.displayNames);
+      return isEmptyDisplayNames(names) ? {} : { displayNames: names };
+    })(),
     slices: outSlices,
     ...(legacyManualSlices.length > 0 ? { legacyManualSlices } : {}),
   };

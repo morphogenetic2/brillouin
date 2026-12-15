@@ -7,6 +7,14 @@ interface BoxPlotProps {
   stats: SliceStats | null;
   selectedParam: ParameterKey;
   onSelectParam: (p: ParameterKey) => void;
+  /** Display name of the selected slice (shown in the panel header). */
+  sliceName?: string | null;
+  /** Display name of the selected slice's stack; null when it is a single scan. */
+  stackName?: string | null;
+  comparisonCount?: number;
+  onAddSliceToComparison?: () => void;
+  onAddStackToComparison?: () => void;
+  onOpenComparison?: () => void;
 }
 
 const PARAM_LABELS: Record<ParameterKey, string> = {
@@ -35,6 +43,12 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
   stats,
   selectedParam,
   onSelectParam,
+  sliceName,
+  stackName,
+  comparisonCount = 0,
+  onAddSliceToComparison,
+  onAddStackToComparison,
+  onOpenComparison,
 }) => {
   const fg = boxPlots?.[selectedParam]?.foreground ?? null;
   const bg = boxPlots?.[selectedParam]?.background ?? null;
@@ -201,17 +215,64 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
   return (
     <div className="panel">
       <div className="panel-title">
-        <span>Distribution Box Plot</span>
-        <select
-          aria-label="Box plot parameter"
-          value={selectedParam}
-          onChange={(e) => onSelectParam(e.target.value as ParameterKey)}
-        >
-          <option value="shift">Shift</option>
-          <option value="fwhm">FWHM</option>
-          <option value="amplitude">Amplitude</option>
-        </select>
+        <span>
+          Distribution Box Plot
+          {sliceName && (
+            <span className="muted" style={{ fontWeight: 400, textTransform: 'none' }}>
+              {' '}
+              · {sliceName}
+            </span>
+          )}
+        </span>
+        <div className="boxplot-compare-actions">
+          <select
+            aria-label="Box plot parameter"
+            value={selectedParam}
+            onChange={(e) => onSelectParam(e.target.value as ParameterKey)}
+          >
+            <option value="shift">Shift</option>
+            <option value="fwhm">FWHM</option>
+            <option value="amplitude">Amplitude</option>
+          </select>
+          {onOpenComparison && (
+            <button
+              type="button"
+              className="small"
+              onClick={onOpenComparison}
+              title="Compare up to four slices or stacks (FG, FG + BG, BG) and export the figure"
+            >
+              Open comparison graph{comparisonCount > 0 ? ` (${comparisonCount})` : ''}
+            </button>
+          )}
+        </div>
       </div>
+      {(onAddSliceToComparison || onAddStackToComparison) && (
+        <div className="boxplot-compare-actions" style={{ marginBottom: 6 }}>
+          <span className="muted" style={{ fontSize: 11 }}>
+            Add to comparison graph:
+          </span>
+          {onAddSliceToComparison && (
+            <button
+              type="button"
+              className="small"
+              onClick={onAddSliceToComparison}
+              title="Add this slice as one condition"
+            >
+              + This slice
+            </button>
+          )}
+          {onAddStackToComparison && stackName && (
+            <button
+              type="button"
+              className="small"
+              onClick={onAddStackToComparison}
+              title="Add the whole stack as one condition (pools the cells of all its slices)"
+            >
+              + {stackName}
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="boxplot-with-ttest">
         <svg

@@ -139,7 +139,7 @@ export function encodeTiff24(rgba: Uint8ClampedArray, width: number, height: num
   return out;
 }
 
-function escapeXml(s: string): string {
+export function escapeXml(s: string): string {
   return s
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')

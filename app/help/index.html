@@ -1,0 +1,988 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Brillouin Map Analyzer · User Manual</title>
+<style>
+  :root {
+    --bg-app: #0a0f18;
+    --bg-panel: #111827;
+    --bg-card: #162033;
+    --bg-input: #0d1422;
+    --border: #25334d;
+    --border-strong: #364a6e;
+    --text-primary: #e8eef8;
+    --text-secondary: #a8b5c8;
+    --text-muted: #7b8aa0;
+    --accent: #38bdf8;
+    --fg-color: #22c55e;
+    --bg-color: #3b82f6;
+    --ex-color: #f59e0b;
+    --nd-color: #64748b;
+    --font-sans: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+  body {
+    margin: 0;
+    background: var(--bg-app);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.65;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  /* Header */
+  .top {
+    position: sticky; top: 0; z-index: 10;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 12px 24px;
+    background: rgba(17, 24, 39, 0.94);
+    backdrop-filter: blur(6px);
+    border-bottom: 1px solid var(--border);
+  }
+  .top .brand { font-weight: 700; font-size: 17px; }
+  .top .brand span { color: var(--text-muted); font-weight: 500; margin-left: 8px; font-size: 14px; }
+  .top .btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 14px; border-radius: 6px;
+    background: #0284c7; color: #fff; font-size: 14px; font-weight: 600;
+    border: 1px solid #38bdf8;
+  }
+  .top .btn:hover { text-decoration: none; background: #0369a1; }
+
+  /* Layout */
+  .layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); max-width: 1320px; margin: 0 auto; }
+  nav.toc {
+    position: sticky; top: 58px; align-self: start;
+    height: calc(100vh - 58px); overflow-y: auto;
+    padding: 24px 12px 40px 24px;
+    border-right: 1px solid var(--border);
+    font-size: 14px;
+  }
+  nav.toc .toc-title {
+    font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--text-muted); margin: 0 0 8px;
+  }
+  nav.toc ol { list-style: none; margin: 0; padding: 0; counter-reset: toc; }
+  nav.toc li { counter-increment: toc; }
+  nav.toc a {
+    display: flex; gap: 8px; padding: 5px 8px; border-radius: 6px;
+    color: var(--text-secondary);
+  }
+  nav.toc a::before { content: counter(toc); color: var(--text-muted); font-family: var(--font-mono); font-size: 12px; min-width: 16px; padding-top: 1px; }
+  nav.toc a:hover { background: var(--bg-card); color: var(--text-primary); text-decoration: none; }
+  nav.toc a.active { background: rgba(56, 189, 248, 0.14); color: var(--accent); }
+
+  main { padding: 32px 48px 120px; min-width: 0; }
+  section { max-width: 920px; margin: 0 auto 72px; }
+  h1 { font-size: 38px; line-height: 1.2; margin: 0 0 12px; letter-spacing: -0.01em; }
+  h2 {
+    font-size: 27px; line-height: 1.25; margin: 0 0 6px;
+    display: flex; align-items: baseline; gap: 12px;
+  }
+  h2 .num {
+    font-family: var(--font-mono); font-size: 15px; color: var(--accent);
+    border: 1px solid var(--border-strong); border-radius: 6px; padding: 1px 8px;
+  }
+  h3 { font-size: 19px; margin: 32px 0 8px; }
+  .kicker { color: var(--text-secondary); font-size: 17px; margin: 0 0 22px; }
+  p { margin: 0 0 14px; }
+  ul, ol { padding-left: 22px; margin: 0 0 14px; }
+  li { margin-bottom: 6px; }
+  strong { color: #fff; }
+  code, .mono { font-family: var(--font-mono); font-size: 0.9em; }
+  code { background: var(--bg-input); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; }
+  kbd {
+    display: inline-block; min-width: 22px; text-align: center;
+    font-family: var(--font-mono); font-size: 13px; line-height: 1.4;
+    padding: 1px 7px; border-radius: 5px;
+    background: var(--bg-card); border: 1px solid var(--border-strong); border-bottom-width: 2px;
+    color: var(--text-primary);
+  }
+  .ui { /* names of buttons / controls */
+    display: inline-block; padding: 0 6px; border-radius: 4px;
+    background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.25);
+    color: #bae6fd; font-size: 0.92em; font-weight: 600; white-space: nowrap;
+  }
+
+  /* Hero */
+  .hero { max-width: 1100px; margin: 0 auto 72px; }
+  .hero .lead { font-size: 19px; color: var(--text-secondary); max-width: 760px; margin-bottom: 22px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 28px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 5px 12px; border-radius: 999px;
+    background: var(--bg-card); border: 1px solid var(--border-strong);
+    font-size: 14px; color: var(--text-secondary);
+  }
+  .pill b { color: var(--text-primary); }
+
+  /* Figures */
+  figure { margin: 18px 0 26px; }
+  figure img {
+    display: block; max-width: 100%; height: auto; margin: 0 auto;
+    border-radius: 8px; border: 1px solid var(--border-strong);
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+    cursor: zoom-in; background: var(--bg-panel);
+  }
+  figcaption { margin-top: 10px; text-align: center; color: var(--text-muted); font-size: 14px; }
+  .fig-row { display: grid; gap: 22px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-items: start; }
+  .fig-row figure { margin: 0; }
+  .side { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px; align-items: start; margin: 18px 0 26px; }
+  .side.narrow-img { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+  .side figure { margin: 0; }
+
+  /* Annotated screenshot */
+  .annotated { position: relative; }
+  .annotated .badge {
+    position: absolute; transform: translate(-50%, -50%);
+    width: 30px; height: 30px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    background: #f59e0b; color: #111; font-weight: 800; font-size: 15px;
+    border: 2px solid #fff; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
+    pointer-events: none;
+  }
+  .legend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 10px 22px; margin-top: 18px; }
+  .legend-item { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; }
+  .legend-item .badge-s {
+    flex: none; width: 24px; height: 24px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    background: #f59e0b; color: #111; font-weight: 800; font-size: 13px; margin-top: 1px;
+  }
+
+  /* Cards */
+  .card {
+    background: var(--bg-panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 18px 20px; margin: 16px 0;
+  }
+  .card h4 { margin: 0 0 8px; font-size: 16px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; margin: 16px 0 22px; }
+  .cards .card { margin: 0; }
+  .card .icon { font-size: 22px; line-height: 1; margin-bottom: 8px; }
+
+  .steps { counter-reset: step; list-style: none; padding: 0; display: grid; gap: 14px; }
+  .steps > li {
+    counter-increment: step; position: relative;
+    background: var(--bg-panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px 20px 14px 64px; margin: 0;
+  }
+  .steps > li::before {
+    content: counter(step);
+    position: absolute; left: 18px; top: 16px;
+    width: 32px; height: 32px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(56, 189, 248, 0.15); border: 1px solid var(--accent); color: var(--accent);
+    font-weight: 700; font-family: var(--font-mono);
+  }
+  .steps > li strong:first-child { display: block; font-size: 17px; margin-bottom: 4px; }
+  .steps p { margin: 0; color: var(--text-secondary); }
+
+  .callout {
+    display: flex; gap: 12px; align-items: flex-start;
+    border-radius: 10px; padding: 14px 18px; margin: 16px 0 22px;
+    background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.35);
+  }
+  .callout.warn { background: rgba(245, 158, 11, 0.08); border-color: rgba(245, 158, 11, 0.4); }
+  .callout .ci { font-size: 20px; line-height: 1.3; }
+  .callout p:last-child { margin-bottom: 0; }
+
+  /* Tables */
+  table { width: 100%; border-collapse: collapse; margin: 12px 0 22px; font-size: 15px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); background: var(--bg-panel); }
+  tr:hover td { background: rgba(255, 255, 255, 0.02); }
+  td:first-child { white-space: nowrap; }
+
+  /* Region chips */
+  .chip { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }
+  .chip i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+  .chip.fg i { background: var(--fg-color); }
+  .chip.bg i { background: var(--bg-color); }
+  .chip.ex i { background: repeating-linear-gradient(45deg, var(--ex-color) 0 2px, transparent 2px 4px); border: 1px solid var(--ex-color); }
+  .chip.nd i { background: var(--nd-color); }
+  .flag { font-family: var(--font-mono); font-size: 13px; padding: 1px 7px; border-radius: 999px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); color: #fcd34d; }
+
+  /* Diagrams */
+  .tree {
+    font-family: var(--font-mono); font-size: 14px; line-height: 1.7;
+    background: var(--bg-panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px 20px; white-space: pre; overflow-x: auto; color: var(--text-secondary);
+  }
+  .tree .d { color: var(--accent); font-weight: 600; }
+  .tree .o { color: var(--text-muted); }
+  .flow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0; margin: 18px 0 24px; }
+  .flow .stage {
+    flex: 1 1 140px; background: var(--bg-panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px 14px; font-size: 14px; color: var(--text-secondary);
+  }
+  .flow .stage b { display: block; color: var(--text-primary); font-size: 15px; margin-bottom: 2px; }
+  .flow .arrow { display: flex; align-items: center; padding: 0 8px; color: var(--accent); font-size: 20px; }
+
+  .grid-demo { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin: 16px 0 24px; }
+  .grid-demo svg { width: 100%; height: auto; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 10px; }
+
+  footer { text-align: center; color: var(--text-muted); font-size: 13px; padding: 30px 0 50px; border-top: 1px solid var(--border); }
+
+  /* Lightbox */
+  .lightbox {
+    position: fixed; inset: 0; z-index: 100; display: none;
+    align-items: center; justify-content: center; padding: 24px;
+    background: rgba(5, 8, 15, 0.92); cursor: zoom-out;
+  }
+  .lightbox.open { display: flex; }
+  .lightbox img { max-width: 100%; max-height: 100%; border-radius: 8px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7); }
+
+  @media (max-width: 980px) {
+    .layout { grid-template-columns: 1fr; }
+    nav.toc { display: none; }
+    main { padding: 24px 18px 80px; }
+    .side, .side.narrow-img, .grid-demo { grid-template-columns: 1fr; }
+    h1 { font-size: 30px; }
+  }
+  @media print {
+    .top, nav.toc { display: none; }
+    .layout { display: block; }
+    body { background: #fff; color: #111; }
+  }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">Brillouin Map Analyzer <span>User Manual</span></div>
+  <a class="btn" href="../index.html">← Open the app</a>
+</header>
+
+<div class="layout">
+<nav class="toc" aria-label="Contents">
+  <p class="toc-title">Contents</p>
+  <ol>
+    <li><a href="#tour">A tour of the screen</a></li>
+    <li><a href="#quick-start">Quick start</a></li>
+    <li><a href="#loading">Loading data</a></li>
+    <li><a href="#slices">Slices, stacks and names</a></li>
+    <li><a href="#viewer">The viewer</a></li>
+    <li><a href="#regions">Foreground and Background</a></li>
+    <li><a href="#segmenting">Segmenting</a></li>
+    <li><a href="#advanced">Advanced grid settings</a></li>
+    <li><a href="#maps">Parameter maps</a></li>
+    <li><a href="#setup">Image Setup</a></li>
+    <li><a href="#stats">Statistics</a></li>
+    <li><a href="#comparison">Comparison graph</a></li>
+    <li><a href="#spectrum">Spectrum Explorer</a></li>
+    <li><a href="#explorer3d">3D Explorer</a></li>
+    <li><a href="#batch">Batch processing</a></li>
+    <li><a href="#review">Review queue and flags</a></li>
+    <li><a href="#export">Saving and exporting</a></li>
+    <li><a href="#shortcuts">Shortcuts</a></li>
+    <li><a href="#faq">Tips and troubleshooting</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<!-- ============ HERO ============ -->
+<div class="hero">
+  <h1>Brillouin Map Analyzer</h1>
+  <p class="lead">
+    A tool for turning LightMachinery Brillouin microscopy scans into clean numbers and figures.
+    You load a scan folder, mark which part of the image is your sample, and the app tells you
+    the Brillouin shift, linewidth and amplitude inside and outside it.
+  </p>
+  <div class="pills">
+    <span class="pill">🔒 <b>Runs in your browser</b> · your data never leaves your computer</span>
+    <span class="pill">📁 <b>No install</b> · one web page</span>
+    <span class="pill">🧊 <b>Single slices or whole z-stacks</b></span>
+  </div>
+  <figure>
+    <img src="img/overview-shift.webp" alt="The Brillouin Map Analyzer with a z-stack loaded and a spheroid segmented on the Shift map" width="2400" height="1500" />
+    <figcaption>The app with two z-stacks loaded. The outlined area on the Shift map is the segmented spheroid (Foreground).</figcaption>
+  </figure>
+</div>
+
+<!-- ============ TOUR ============ -->
+<section id="tour">
+  <h2><span class="num">1</span> A tour of the screen</h2>
+  <p class="kicker">Everything lives on one screen. Left is <em>what</em> you are working on, middle is <em>what you see</em>, right is <em>what you do to it</em>.</p>
+
+  <figure class="annotated">
+    <div style="position:relative">
+      <img src="img/overview-shift.webp" alt="Annotated overview of the app" width="2400" height="1500" />
+      <span class="badge" style="left:79%;top:2.3%">1</span>
+      <span class="badge" style="left:11%;top:7.5%">2</span>
+      <span class="badge" style="left:11%;top:52.7%">3</span>
+      <span class="badge" style="left:11%;top:81.6%">4</span>
+      <span class="badge" style="left:58%;top:7.5%">5</span>
+      <span class="badge" style="left:47%;top:31%">6</span>
+      <span class="badge" style="left:39%;top:58.7%">7</span>
+      <span class="badge" style="left:48%;top:79%">8</span>
+      <span class="badge" style="left:95%;top:7.5%">9</span>
+      <span class="badge" style="left:95%;top:37.8%">10</span>
+    </div>
+  </figure>
+
+  <div class="legend-grid">
+    <div class="legend-item"><span class="badge-s">1</span><div><strong>Header.</strong> Open a folder or a saved session, open the 3D Explorer, save your session, open the in-app help.</div></div>
+    <div class="legend-item"><span class="badge-s">2</span><div><strong>Slices list.</strong> Every loaded scan, grouped into z-stacks. Click to select, right-click for options.</div></div>
+    <div class="legend-item"><span class="badge-s">3</span><div><strong>Batch processing.</strong> Apply settings (and automatic segmentation) to many slices at once.</div></div>
+    <div class="legend-item"><span class="badge-s">4</span><div><strong>Review queue and exports.</strong> Step through slices that need a look, then export CSVs, images or a session.</div></div>
+    <div class="legend-item"><span class="badge-s">5</span><div><strong>Progress bar.</strong> Shows where the selected slice is: Setup → Segment → Review.</div></div>
+    <div class="legend-item"><span class="badge-s">6</span><div><strong>Viewer.</strong> The brightfield image (or a Brillouin map) with your regions drawn on top. Zoom, pan and draw here.</div></div>
+    <div class="legend-item"><span class="badge-s">7</span><div><strong>Analysis tabs.</strong> <span class="ui">Maps</span>, <span class="ui">Stats</span> and <span class="ui">Image Setup</span>.</div></div>
+    <div class="legend-item"><span class="badge-s">8</span><div><strong>Parameter maps.</strong> Shift, FWHM and Amplitude for the selected slice. Click one to show it big in the viewer.</div></div>
+    <div class="legend-item"><span class="badge-s">9</span><div><strong>Threshold and polarity.</strong> Automatic segmentation with Otsu, or set a threshold by hand on the histogram.</div></div>
+    <div class="legend-item"><span class="badge-s">10</span><div><strong>Drawing tools.</strong> Paint, outline, fill or erase regions by hand.</div></div>
+  </div>
+</section>
+
+<!-- ============ QUICK START ============ -->
+<section id="quick-start">
+  <h2><span class="num">2</span> Quick start</h2>
+  <p class="kicker">Five steps from a scan folder to numbers you can use.</p>
+
+  <ol class="steps">
+    <li><strong>Load your data</strong><p>Click <span class="ui">Open folder</span> and pick one scan folder, or a parent folder that holds a whole z-stack (or several). You can also drag the folder onto the viewer.</p></li>
+    <li><strong>Check the setup</strong><p>The app finds the yellow scan frame on the camera image and reads the scale from the Front Panel picture on its own. If a slice shows a flag, open <a href="#setup">Image Setup</a> to fix it.</p></li>
+    <li><strong>Mark your sample</strong><p>Everything starts as Background. Click <span class="ui">Auto (Otsu)</span> to find the sample automatically, or paint it as Foreground with the drawing tools. Tip: click the <strong>Shift</strong> map first and run Otsu on it, which often gives the cleanest outline.</p></li>
+    <li><strong>Read the results</strong><p>Open the <span class="ui">Stats</span> tab for medians, box plots and the Foreground-vs-Background difference. Use the <a href="#comparison">comparison graph</a> to put several samples side by side.</p></li>
+    <li><strong>Do the rest and export</strong><p>Use <a href="#batch">Batch processing</a> to segment the other slices the same way, check them in the <a href="#review">Review queue</a>, then export <code>results.csv</code> and save your session.</p></li>
+  </ol>
+
+  <figure>
+    <img src="img/workflow-bar.webp" alt="The Setup, Segment, Review progress bar" width="1484" height="63" />
+    <figcaption>The progress bar above the viewer always tells you the next step for the selected slice, with a button to do it.</figcaption>
+  </figure>
+</section>
+
+<!-- ============ LOADING ============ -->
+<section id="loading">
+  <h2><span class="num">3</span> Loading data</h2>
+  <p class="kicker">Open the folders exactly as the LightMachinery software saved them.</p>
+
+  <div class="side narrow-img">
+    <figure>
+      <img src="img/empty.webp" alt="The app before anything is loaded" width="2400" height="1500" />
+      <figcaption>Before loading: drop a folder on the viewer or click <span class="ui">Open folder…</span></figcaption>
+    </figure>
+    <div>
+      <p><strong>Three ways to load:</strong></p>
+      <ul>
+        <li><span class="ui">Open folder</span> in the header.</li>
+        <li>Drag and drop the folder onto the viewer.</li>
+        <li><span class="ui">Open session…</span> to continue earlier work (load the same folder first, then the session).</li>
+      </ul>
+      <p>You can load <strong>one</strong> scan folder, or a <strong>parent</strong> folder that contains many scan folders. Loading a new folder replaces what is currently open.</p>
+    </div>
+  </div>
+
+  <h3>What a scan folder looks like</h3>
+  <p>Each scan is a folder named with its date and time. Only the three map files and the two parameter files are required; the rest adds features.</p>
+<div class="tree"><span class="d">📁 my_experiment/</span>                     <span class="o">← you can open this parent folder…</span>
+├─ <span class="d">📁 30-10-2025_15-13-37/</span>            <span class="o">← …or a single scan folder like this one</span>
+│   ├─ Shift_Map.csv                   <span class="o">required</span>
+│   ├─ FWHM_Map.csv                    <span class="o">required</span>
+│   ├─ Amplitude_Map.csv               <span class="o">required</span>
+│   ├─ Scan_Parameters_and_Analysis.csv  <span class="o">required (grid size, step)</span>
+│   ├─ Scan Fitting Parameters.csv     <span class="o">required (fit centre, laser)</span>
+│   ├─ Full_View_Camera_Image…bmp      <span class="o">optional · brightfield with the yellow frame</span>
+│   ├─ Front_Panel_Image…bmp           <span class="o">optional · the app reads the px/mm scale from it</span>
+│   └─ <span class="d">📁 Spectra/</span>                       <span class="o">optional · raw spectra for the Spectrum Explorer</span>
+├─ <span class="d">📁 30-10-2025_15-21-25/</span>
+└─ <span class="d">📁 …</span></div>
+
+  <div class="callout">
+    <span class="ci">💡</span>
+    <div><p><strong>No brightfield image?</strong> That's fine. Slices without a usable camera image get an orange <strong>No BF image</strong> tag and open in <em>map-only mode</em>: you segment directly on the Brillouin maps instead.</p></div>
+  </div>
+</section>
+
+<!-- ============ SLICES ============ -->
+<section id="slices">
+  <h2><span class="num">4</span> Slices, stacks and names</h2>
+  <p class="kicker">The left column lists every scan. Scans taken at the same stage position are grouped into a z-stack.</p>
+
+  <div class="side">
+    <figure>
+      <img src="img/slice-list.webp" alt="The slices list with two named stacks" width="396" height="669" />
+      <figcaption>Two stacks, renamed "Control" and "Treated". Each slice shows its Z position and its status.</figcaption>
+    </figure>
+    <div>
+      <h3 style="margin-top:0">Grouping</h3>
+      <ul>
+        <li><span class="ui">By position</span> (default): scans at the same stage X/Y with the same step size form one stack, sorted by Z.</li>
+        <li><span class="ui">One stack</span>: treat the whole folder as a single stack, in acquisition order.</li>
+      </ul>
+      <p>The stack of the selected slice is what the 3D Explorer, the Z plots, <em>Copy mask from previous slice</em> and the stack colour scale work on.</p>
+      <h3>Selecting</h3>
+      <ul>
+        <li>Click a slice to select it. <kbd>↑</kbd> / <kbd>↓</kbd> move to the previous / next slice.</li>
+        <li><kbd>Ctrl</kbd>+click adds a slice to the selection, <kbd>Shift</kbd>+click selects a range.</li>
+        <li>Click a stack header to fold or unfold it.</li>
+      </ul>
+      <h3>Status tags</h3>
+      <p><strong>Not segmented</strong> → <strong>To review</strong> → <strong>Reviewed</strong>. Slices with a problem show how many flags they have.</p>
+    </div>
+  </div>
+
+  <h3 id="renaming">Renaming datasets</h3>
+  <p>Folder names like <code>30-10-2025_15-13-37</code> are hard to read on a graph. Right-click a slice, or a stack header, and choose a rename option:</p>
+  <div class="side">
+    <figure>
+      <img src="img/slice-context-menu.webp" alt="Right-click menu on a slice" width="540" height="705" />
+      <figcaption>Right-click a slice for rename, comparison and selection options.</figcaption>
+    </figure>
+    <div>
+      <figure>
+        <img src="img/rename-dialog.webp" alt="The rename dialog" width="702" height="337" />
+        <figcaption>Renaming a stack.</figcaption>
+      </figure>
+      <ul>
+        <li><strong>Rename stack…</strong> names the stack and numbers its slices <em>"Control 1"</em>, <em>"Control 2"</em>… in the order they were acquired.</li>
+        <li><strong>Rename slice…</strong> names one slice.</li>
+        <li>Leave the box empty to go back to the original name.</li>
+      </ul>
+      <p>The new names appear everywhere: the list, the box plots, the comparison graph, the Z plots and the all-slices table. They are saved in your session file. The original folder name never changes, so sessions always match the right data.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ VIEWER ============ -->
+<section id="viewer">
+  <h2><span class="num">5</span> The viewer</h2>
+  <p class="kicker">The big picture in the middle. It shows the camera image, or one of the Brillouin maps, with your regions on top.</p>
+
+  <figure>
+    <img src="img/viewer-bf.webp" alt="The viewer showing the brightfield image with the Foreground outline" width="1484" height="658" />
+    <figcaption>Brightfield view. The green dashed line is the edge of the Foreground; the faint grid shows the Brillouin scan cells.</figcaption>
+  </figure>
+
+  <table>
+    <thead><tr><th>Control</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><span class="ui">Fit</span></td><td>Zoom so the whole image fits the viewer.</td></tr>
+      <tr><td><span class="ui">Show BF image</span></td><td>Untick to work in <strong>map-only mode</strong>: the Brillouin maps at full resolution, no camera image. Greyed out (and off) for slices with no usable brightfield image.</td></tr>
+      <tr><td><span class="ui">Crop to scan area</span></td><td>Show only the scanned square instead of the whole camera frame.</td></tr>
+      <tr><td><span class="ui">Show cell centres</span></td><td>Dots at the centre of every scan point.</td></tr>
+      <tr><td><span class="ui">Mask</span></td><td>Show the raw pixel mask you drew (before it is turned into scan cells).</td></tr>
+      <tr><td><span class="ui">Regions</span></td><td>Show the Foreground / Background cells. <kbd>M</kbd> and <kbd>R</kbd> toggle these two quickly.</td></tr>
+      <tr><td><span class="ui">Classic style</span></td><td>Older look: tinted Foreground and hatched Background, instead of a clean outline.</td></tr>
+      <tr><td>Region opacity slider</td><td>The vertical slider on the right: how strongly regions are drawn.</td></tr>
+    </tbody>
+  </table>
+
+  <div class="side">
+    <figure>
+      <img src="img/viewer-context-menu.webp" alt="Right-click menu on the viewer" width="675" height="765" />
+      <figcaption>Right-click any point in the viewer.</figcaption>
+    </figure>
+    <div>
+      <h3 style="margin-top:0">Moving around</h3>
+      <ul>
+        <li><strong>Zoom:</strong> scroll wheel (zooms around the cursor).</li>
+        <li><strong>Pan:</strong> hold <kbd>Space</kbd> and drag, or drag with the middle mouse button.</li>
+        <li><strong>Peek:</strong> hold <kbd>`</kbd> to hide all overlays for a moment.</li>
+        <li><strong>Resize:</strong> drag the bar under the viewer to make it taller or shorter.</li>
+      </ul>
+      <h3>Right-click menu</h3>
+      <p>Right-click a point to open its <a href="#spectrum">spectrum</a>, switch the viewer to one of the maps, toggle overlays, clear the segmentation, or open the 3D Explorer for this stack.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ REGIONS ============ -->
+<section id="regions">
+  <h2><span class="num">6</span> Foreground and Background</h2>
+  <p class="kicker">The one idea behind the whole app: every scan point belongs to a region, and statistics are computed per region.</p>
+
+  <div class="cards">
+    <div class="card"><div class="icon">🟩</div><h4><span class="chip fg"><i></i>Foreground</span></h4><p>Your sample: the spheroid, cell or tissue you want to measure.</p></div>
+    <div class="card"><div class="icon">🟦</div><h4><span class="chip bg"><i></i>Background</span></h4><p>The medium around it. Used as an internal reference (e.g. the water shift on the same day).</p></div>
+    <div class="card"><div class="icon">🟧</div><h4><span class="chip ex"><i></i>Excluded</span></h4><p>Debris, bubbles or artefacts you want left out of <em>both</em> regions.</p></div>
+    <div class="card"><div class="icon">⬛</div><h4><span class="chip nd"><i></i>No data</span></h4><p>Scan points where the fit failed (NaN). Counted, but never used in statistics.</p></div>
+  </div>
+
+  <div class="callout">
+    <span class="ci">ℹ️</span>
+    <div><p><strong>Everything starts as Background.</strong> You only need to mark the Foreground. If you prefer to paint both regions yourself, click <span class="ui">Start empty</span> in the drawing tools: unpainted points then count as neither.</p></div>
+  </div>
+
+  <h3>From your drawing to scan cells</h3>
+  <p>You draw on the image in pixels, but the Brillouin data is a coarse grid (for example 27 × 27 points). The app decides, for each scan cell, how much of it you covered:</p>
+  <div class="flow">
+    <div class="stage"><b>1 · You draw</b>a pixel mask on the image or map</div>
+    <div class="arrow">→</div>
+    <div class="stage"><b>2 · Coverage</b>the share of each scan cell that is covered</div>
+    <div class="arrow">→</div>
+    <div class="stage"><b>3 · Regions</b>cells above the Feather level (50% by default) join that region</div>
+    <div class="arrow">→</div>
+    <div class="stage"><b>4 · Statistics</b>Shift, FWHM and Amplitude per region</div>
+  </div>
+
+  <div class="grid-demo" aria-hidden="true">
+    <svg viewBox="0 0 300 200">
+      <text x="150" y="20" fill="#a8b5c8" font-size="12" text-anchor="middle" font-family="Segoe UI, sans-serif">Your drawing (pixels)</text>
+      <g stroke="#25334d">
+        <path d="M60 40 H240 M60 70 H240 M60 100 H240 M60 130 H240 M60 160 H240 M60 190 H240 M60 40 V190 M96 40 V190 M132 40 V190 M168 40 V190 M204 40 V190 M240 40 V190"/>
+      </g>
+      <ellipse cx="150" cy="115" rx="62" ry="52" fill="#22c55e" fill-opacity="0.35" stroke="#22c55e" stroke-width="2"/>
+    </svg>
+    <svg viewBox="0 0 300 200">
+      <text x="150" y="20" fill="#a8b5c8" font-size="12" text-anchor="middle" font-family="Segoe UI, sans-serif">Resulting scan cells</text>
+      <g stroke="#0b1220" stroke-width="2">
+        <rect x="60" y="40" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/><rect x="96" y="40" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/><rect x="132" y="40" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/><rect x="168" y="40" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/><rect x="204" y="40" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/>
+        <rect x="60" y="70" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/><rect x="96" y="70" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/><rect x="132" y="70" width="36" height="30" fill="#22c55e" fill-opacity="0.7"/><rect x="168" y="70" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/><rect x="204" y="70" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/>
+        <rect x="60" y="100" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/><rect x="96" y="100" width="36" height="30" fill="#22c55e" fill-opacity="0.7"/><rect x="132" y="100" width="36" height="30" fill="#22c55e" fill-opacity="0.7"/><rect x="168" y="100" width="36" height="30" fill="#22c55e" fill-opacity="0.7"/><rect x="204" y="100" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/>
+        <rect x="60" y="130" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/><rect x="96" y="130" width="36" height="30" fill="#22c55e" fill-opacity="0.7"/><rect x="132" y="130" width="36" height="30" fill="#22c55e" fill-opacity="0.7"/><rect x="168" y="130" width="36" height="30" fill="#22c55e" fill-opacity="0.7"/><rect x="204" y="130" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/>
+        <rect x="60" y="160" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/><rect x="96" y="160" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/><rect x="132" y="160" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/><rect x="168" y="160" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/><rect x="204" y="160" width="36" height="30" fill="#3b82f6" fill-opacity="0.55"/>
+      </g>
+    </svg>
+  </div>
+</section>
+
+<!-- ============ SEGMENTING ============ -->
+<section id="segmenting">
+  <h2><span class="num">7</span> Segmenting</h2>
+  <p class="kicker">Tell the app where your sample is. Start automatic, then touch up by hand.</p>
+
+  <div class="side narrow-img" style="grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr)">
+    <figure>
+      <img src="img/tools-panel.webp" alt="The threshold and drawing tools panel" width="486" height="1213" />
+      <figcaption>Threshold &amp; Polarity (top) and Drawing tools (bottom).</figcaption>
+    </figure>
+    <div>
+      <h3 style="margin-top:0">Automatic: Otsu threshold</h3>
+      <ol>
+        <li>Choose what to threshold. By default it is the <strong>brightfield image</strong>. If you click a map (Shift, FWHM or Amplitude) to show it in the viewer, the threshold works on that map instead; the label at the top-right of the panel tells you which.</li>
+        <li>Choose the <strong>polarity</strong>: <span class="ui">Dark</span> / <span class="ui">Bright</span> on the brightfield image, <span class="ui">Low values</span> / <span class="ui">High values</span> on a map. It says which side of the threshold is your sample.</li>
+        <li>Click <span class="ui">Auto (Otsu)</span>. The histogram shows the chosen threshold as a line; drag on the histogram to set your own.</li>
+      </ol>
+      <p>Tick <span class="ui">Segment brightfield</span> to keep thresholding the camera image while a map is shown.</p>
+      <p><span class="ui">Copy mask from previous slice</span> reuses the segmentation of the slice above in the same stack, which is handy for neighbouring Z planes.</p>
+
+      <h3>By hand: drawing tools</h3>
+      <p>First pick what you paint: <span class="chip fg"><i></i>Foreground</span>, <span class="chip bg"><i></i>Background</span> or <span class="chip ex"><i></i>Exclude</span>. Then pick a tool:</p>
+      <table>
+        <tbody>
+          <tr><td><kbd>L</kbd> Lasso</td><td>Draw a freehand outline.</td></tr>
+          <tr><td><kbd>P</kbd> Polygon</td><td>Click corner by corner; click the first point (or press <kbd>Enter</kbd>) to close.</td></tr>
+          <tr><td><kbd>S</kbd> Marquee</td><td>Drag a rectangle.</td></tr>
+          <tr><td><kbd>G</kbd> Bucket</td><td>Click inside a closed shape to fill it.</td></tr>
+          <tr><td><kbd>B</kbd> Brush</td><td>Paint freely. <kbd>[</kbd> / <kbd>]</kbd> change the brush size.</td></tr>
+          <tr><td><kbd>E</kbd> Eraser</td><td>Remove paint. Holding <kbd>Alt</kbd> erases with any tool.</td></tr>
+        </tbody>
+      </table>
+      <p><span class="ui">Undo</span> / <span class="ui">Redo</span> (<kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd>), <span class="ui">Invert</span> swaps Foreground and Background, <span class="ui">Fill holes</span> closes gaps inside the Foreground, and <span class="ui">Clear</span> starts over.</p>
+    </div>
+  </div>
+
+  <div class="callout">
+    <span class="ci">💡</span>
+    <div><p><strong>Tip for spheroids:</strong> the sample is often clearer on the Shift map than on the camera image. Click the Shift map, choose <span class="ui">High values (≥)</span>, and press <span class="ui">Auto (Otsu)</span>. Compare the two outlines below.</p></div>
+  </div>
+  <div class="fig-row">
+    <figure><img src="img/viewer-shift.webp" alt="Segmentation done on the Shift map" width="1484" height="658" /><figcaption>Otsu on the Shift map: one clean outline.</figcaption></figure>
+    <figure><img src="img/viewer-bf.webp" alt="Same segmentation seen on the brightfield image" width="1484" height="658" /><figcaption>The same outline over the brightfield image.</figcaption></figure>
+  </div>
+
+  <p>The two counters at the bottom of the tools panel (<strong>N FG</strong> and <strong>N BG</strong>) tell you how many scan points are in each region right now.</p>
+</section>
+
+<!-- ============ ADVANCED ============ -->
+<section id="advanced">
+  <h2><span class="num">8</span> Advanced grid settings</h2>
+  <p class="kicker">Open <span class="ui">Advanced</span> at the bottom of the tools panel. The defaults are fine for most work.</p>
+
+  <div class="side narrow-img" style="grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.7fr)">
+    <div>
+      <table>
+        <thead><tr><th>Setting</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td>Remove small</td><td>Deletes Foreground specks smaller than the area you type (µm²). Good for dust after a threshold.</td></tr>
+          <tr><td>Direct / Bilinear</td><td>How your drawing becomes scan cells. <strong>Direct</strong> uses the exact covered share of each cell. <strong>Bilinear</strong> copies the Fiji workflow: only cells fully inside a region count.</td></tr>
+          <tr><td>Feather</td><td>(Direct only) how much of a cell must be covered for it to join a region. 50% by default.</td></tr>
+          <tr><td>FG band / BG band</td><td>Grows the Foreground or Background outward by a number of cells. Set back to 0 to undo.</td></tr>
+          <tr><td>Edge gap</td><td>Leaves out Background cells right next to the Foreground, so mixed edge cells don't pull the Background value toward the sample.</td></tr>
+          <tr><td>Exclude external border</td><td>Leaves out the outer ring of the scan, where fits are often poor.</td></tr>
+          <tr><td>Apply settings to all untouched slices</td><td>Copies these settings to every slice you have not edited yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <figure>
+      <img src="img/tools-advanced.webp" alt="The advanced grid settings" width="486" height="1683" style="max-height:640px;width:auto" />
+      <figcaption>Advanced section opened.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ============ MAPS ============ -->
+<section id="maps">
+  <h2><span class="num">9</span> Parameter maps</h2>
+  <p class="kicker">The <span class="ui">Maps</span> tab shows the three Brillouin maps of the selected slice, with your Foreground outlined.</p>
+
+  <figure>
+    <img src="img/param-maps.webp" alt="Shift, FWHM and Amplitude maps" width="1451" height="560" />
+    <figcaption>Shift (Brillouin frequency shift), FWHM (linewidth) and Amplitude, each with its colour bar.</figcaption>
+  </figure>
+
+  <ul>
+    <li><strong>Click a map</strong> (or its <span class="ui">⛶</span> button) to show it big in the viewer, where you can segment on it. Click again to go back to the brightfield image.</li>
+    <li><strong>Stack switch:</strong> on, every slice of the stack uses the same colour range, so colours are comparable as you step through Z. Off, each slice is stretched to its own range.</li>
+    <li><strong>Colormap:</strong> Viridis (default), Cividis (colour-blind safe), Turbo or Grayscale.</li>
+    <li>Right-click a map point to open its spectrum.</li>
+  </ul>
+</section>
+
+<!-- ============ SETUP ============ -->
+<section id="setup">
+  <h2><span class="num">10</span> Image Setup</h2>
+  <p class="kicker">Check that the scan grid sits in the right place on the camera image and that the scale is right.</p>
+
+  <figure>
+    <img src="img/image-setup.webp" alt="The Image Setup tab" width="1490" height="412" />
+    <figcaption>Frame position, image scale read from the Front Panel, and a summary of the slice.</figcaption>
+  </figure>
+
+  <div class="cards">
+    <div class="card"><h4>Frame</h4><p>The edges of the yellow scan frame in camera pixels. Nudge them with <span class="ui">−1</span> / <span class="ui">+1</span>, or use <span class="ui">Place at fit centre</span> when no frame was found. <span class="ui">Reset frame</span> returns to what was detected.</p></div>
+    <div class="card"><h4>Image scale</h4><p>The <code>px/mm</code> value read from the Front Panel picture (shown as a crop so you can check it). Type a value and click <span class="ui">Set px/mm</span> to override it.</p></div>
+    <div class="card"><h4>Segmentation</h4><p>Grid size, step size, number of operations in the slice's history, and any flags.</p></div>
+  </div>
+  <p>These controls are disabled in map-only mode, because there is no camera image to align.</p>
+</section>
+
+<!-- ============ STATS ============ -->
+<section id="stats">
+  <h2><span class="num">11</span> Statistics</h2>
+  <p class="kicker">The <span class="ui">Stats</span> tab describes the selected slice; the panel below the workspace describes its whole stack.</p>
+
+  <figure>
+    <img src="img/stats-tab.webp" alt="Slice statistics table and box plot" width="1457" height="473" />
+    <figcaption>Per-region table (left) and box plot with the Foreground-vs-Background summary (right).</figcaption>
+  </figure>
+
+  <h3>Slice statistics table</h3>
+  <ul>
+    <li><strong>Median [Q1–Q3]</strong>: the middle value and the range of the middle half of the cells. This is the main number: it isn't thrown off by a few bad edge cells or odd fits.</li>
+    <li><strong>Mean ± SD</strong>: shown for reference.</li>
+    <li><strong>N</strong>: number of cells used. <strong>NaN</strong>: cells in the region whose fit failed (left out).</li>
+  </ul>
+
+  <h3>Box plot and Foreground vs Background</h3>
+  <div class="side">
+    <figure>
+      <img src="img/boxplot-panel.webp" alt="Box plot panel" width="777" height="473" />
+      <figcaption>Pick the parameter in the drop-down at the top.</figcaption>
+    </figure>
+    <div>
+      <p>Each box spans the middle half of the values, the thick line is the median, whiskers reach 1.5 × the box height, and circles are outliers.</p>
+      <ul>
+        <li><strong>Δ median</strong> = Foreground median − Background median. Because the Background is the medium measured in the same scan, this cancels day-to-day drift (temperature, laser).</li>
+        <li><strong>P(FG &gt; BG)</strong> = in what share of (Foreground cell, Background cell) pairs the Foreground is higher. 50% means the regions overlap completely; 100% (or 0%) means they don't overlap at all.</li>
+      </ul>
+      <p>The <span class="ui">+ This slice</span>, <span class="ui">+ [stack]</span> and <span class="ui">Open comparison graph</span> buttons feed the <a href="#comparison">comparison graph</a>.</p>
+    </div>
+  </div>
+
+  <h3>The stack summary and Z plots</h3>
+  <figure>
+    <img src="img/all-slices.webp" alt="All slices table and plots against Z" width="2390" height="626" />
+    <figcaption>Below the workspace: every slice of the selected stack, and how the Foreground (green) and Background (blue) means change with depth.</figcaption>
+  </figure>
+  <p>Click a row to select that slice, or click a column title to sort. Use <span class="ui">±SD</span> to shade the spread around each line. Hover a point to see which slice it is.</p>
+
+  <div class="callout warn">
+    <span class="ci">⚠️</span>
+    <div><p><strong>Comparing conditions.</strong> Cells in one map are not independent samples, so don't run a t-test on cells. Take one value per spheroid (for example its median Δ from <code>results.csv</code>) and do your statistics on those, with <em>n</em> = number of spheroids.</p></div>
+  </div>
+</section>
+
+<!-- ============ COMPARISON ============ -->
+<section id="comparison">
+  <h2><span class="num">12</span> Comparison graph</h2>
+  <p class="kicker">Put up to four slices or stacks side by side in one publication-ready box plot.</p>
+
+  <figure>
+    <img src="img/comparison-light.webp" alt="The comparison graph window" width="1476" height="1221" />
+    <figcaption>Three conditions: one slice and two whole stacks. Each shows Foreground, FG + BG combined, and Background.</figcaption>
+  </figure>
+
+  <h3>Building the graph</h3>
+  <ol>
+    <li>In the <span class="ui">Stats</span> tab, click <span class="ui">+ This slice</span> or <span class="ui">+ [stack name]</span>. A message confirms <em>"… added to the graph"</em>. You can also right-click a slice or stack header and choose <em>Add … to comparison graph</em>.</li>
+    <li>Repeat for up to four conditions. A <strong>stack</strong> pools the cells of all its slices into one box.</li>
+    <li>Click <span class="ui">Open comparison graph</span> (top-right of the box-plot panel).</li>
+  </ol>
+
+  <h3>What is drawn</h3>
+  <ul>
+    <li>If a condition has both regions: <span class="chip fg"><i></i>Foreground</span>, <span class="chip" style="color:#c4b5fd"><i style="background:#a78bfa"></i>FG + BG</span> and <span class="chip bg"><i></i>Background</span>.</li>
+    <li>If it has no Foreground (not segmented yet): only Background. If it has only Foreground: only Foreground.</li>
+    <li><em>n</em> under each box is the number of cells. Untick <span class="ui">Outliers</span> or <span class="ui">Cell counts (n)</span> for a cleaner figure.</li>
+  </ul>
+
+  <h3>Editing and exporting</h3>
+  <div class="side">
+    <figure>
+      <img src="img/comparison-dark-graph.webp" alt="The comparison graph in dark theme" width="1419" height="897" />
+      <figcaption>Dark theme, for slides with a dark background.</figcaption>
+    </figure>
+    <div>
+      <ul>
+        <li><strong>Double-click</strong> any axis title, condition name or legend entry to rename it on the graph. Press <kbd>Enter</kbd> to keep it, <kbd>Esc</kbd> to cancel. An empty name restores the default.</li>
+        <li>Choose <span class="ui">Light</span> or <span class="ui">Dark</span>, then a format: <strong>PNG</strong>, <strong>SVG</strong> (editable in Illustrator or Inkscape), <strong>BMP</strong> or <strong>TIFF</strong>. Images are exported at twice the screen size.</li>
+        <li>Remove a condition with its <span class="ui">×</span>, or <span class="ui">Clear all</span>.</li>
+      </ul>
+      <p>The graph is rebuilt from the current data each time you open it, so later edits to a mask or a name show up automatically.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ SPECTRUM ============ -->
+<section id="spectrum">
+  <h2><span class="num">13</span> Spectrum Explorer</h2>
+  <p class="kicker">See the raw spectrum behind any point, and the Lorentzian fit the app made of it.</p>
+
+  <figure>
+    <img src="img/spectrum.webp" alt="The Spectrum Explorer window" width="2400" height="1500" />
+    <figcaption>Raw spectrum (blue), the anti-Stokes (green) and Stokes (orange) fits, and the numbers on the right.</figcaption>
+  </figure>
+
+  <ul>
+    <li><strong>Open it:</strong> right-click a point in the viewer or on a map → <em>Inspect spectrum</em>. Needs the <code>Spectra</code> folder.</li>
+    <li><strong>Move between points:</strong> the arrow buttons at the top, or the arrow keys.</li>
+    <li><strong>Zoom:</strong> scroll wheel; drag along the X or Y axis to zoom that axis only; middle-drag to pan; <span class="ui">Reset zoom</span> to go back.</li>
+    <li><strong>Display options:</strong> show the axis in GHz or nm, show or hide the raw curve, the fits and the FWHM lines.</li>
+    <li>The tables compare the value stored in the map with the value from the app's own fit, and give each peak's position, width and fit quality (R²).</li>
+  </ul>
+
+  <div class="side">
+    <figure>
+      <img src="img/spectrum-export.webp" alt="The spectrum export dialog" width="822" height="803" />
+      <figcaption><span class="ui">Export spectrum</span> opens this dialog.</figcaption>
+    </figure>
+    <div>
+      <h3 style="margin-top:0">Exporting a spectrum</h3>
+      <p>Export exactly what you see (current zoom and visible curves) as PNG, SVG, BMP or TIFF, on a white (<em>Clear</em>) or dark background. The preview shows the result before you save.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 3D ============ -->
+<section id="explorer3d">
+  <h2><span class="num">14</span> 3D Explorer</h2>
+  <p class="kicker">Stack the slices of a z-stack into a 3D volume you can rotate. Open it with <span class="ui">3D Explorer</span> in the header (needs a stack of at least two slices).</p>
+
+  <div class="fig-row">
+    <figure><img src="img/voxel3d.webp" alt="3D explorer coloured by Shift" width="2400" height="1500" /><figcaption>Coloured by Shift value.</figcaption></figure>
+    <figure><img src="img/voxel3d-regions.webp" alt="3D explorer coloured by region, Foreground only" width="2400" height="1500" /><figcaption>Coloured by region, Background hidden: the segmented spheroid in 3D.</figcaption></figure>
+  </div>
+
+  <div class="cards">
+    <div class="card"><h4>🖱️ Move</h4><p>Left-drag to rotate, right/middle/Shift-drag to pan, scroll to zoom. Click X, Y or Z on the orientation ball to look along that axis; the 🏠 button resets the view.</p></div>
+    <div class="card"><h4>🎨 Colour</h4><p>Pick the parameter and colormap, or colour <span class="ui">By Region</span>. Tick or untick Foreground and Background to show only one.</p></div>
+    <div class="card"><h4>🔧 Shape</h4><p>Voxel opacity and size, Z scale (stretch depth), clipping planes to cut into the volume, and a value threshold.</p></div>
+    <div class="card"><h4>✂️ Threshold to 2D</h4><p>Set a cutoff in 3D, then <span class="ui">Apply cutoff to 2D segmentation…</span> to turn it into a Foreground on every slice of the stack.</p></div>
+  </div>
+
+  <h3>Labels and export for figures</h3>
+  <div class="side narrow-img" style="grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.6fr)">
+    <div>
+      <ul>
+        <li><strong>Label size</strong> (slider under the axis options) makes the X/Y/Z labels bigger, so they stay readable when the figure is shrunk onto a slide. The colour bar text grows with it.</li>
+        <li><strong>Label dimensions (µm)</strong> writes the size of each axis next to its label.</li>
+        <li>In <strong>Export View</strong>: <span class="ui">Transparent background</span>, <span class="ui">Include colorbar in PNG</span>, and <span class="ui">Clean labels (no box)</span>, which draws the labels as plain coloured text without the dark box, like a journal figure.</li>
+        <li><span class="ui">Export current view (PNG)</span> saves exactly what you see.</li>
+      </ul>
+    </div>
+    <figure>
+      <img src="img/voxel3d-export.webp" alt="3D export options" width="375" height="222" />
+      <figcaption>Export options.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ============ BATCH ============ -->
+<section id="batch">
+  <h2><span class="num">15</span> Batch processing</h2>
+  <p class="kicker">Do to many slices what you did to one, without touching the slices you already fixed by hand.</p>
+
+  <div class="side narrow-img" style="grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr)">
+    <figure>
+      <img src="img/batch-panel.webp" alt="The batch processing panel" width="408" height="362" />
+      <figcaption>The line under the button tells you what will happen before you click.</figcaption>
+    </figure>
+    <div>
+      <ol>
+        <li>Select the slice whose settings you want to copy (it becomes the template).</li>
+        <li><strong>Run on:</strong> the selected slice's stack, or <span class="ui">All slices</span>.</li>
+        <li>Tick <span class="ui">Segment untouched slices with Otsu</span> to also segment slices automatically.</li>
+        <li>Click <span class="ui">Run batch</span>. <span class="ui">Cancel</span> stops it part-way.</li>
+      </ol>
+    </div>
+  </div>
+
+  <table>
+    <thead><tr><th>Slice type</th><th>Gets the template's settings</th><th>Gets segmented with Otsu (if ticked)</th></tr></thead>
+    <tbody>
+      <tr><td>Never touched</td><td>✅ yes</td><td>✅ yes</td></tr>
+      <tr><td>Segmented by an earlier batch</td><td>✅ yes</td><td>✅ yes, again (picks up a new polarity or map)</td></tr>
+      <tr><td>Edited by hand</td><td>❌ no, keeps its own</td><td>❌ no, its mask is kept</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li>Each slice gets its <strong>own</strong> Otsu threshold, calculated from its own data. What is copied is the polarity and the source (brightfield or the map currently shown).</li>
+    <li>After a batch, auto-segmented slices are marked <em>To review</em>. You can undo the batch on any single slice with <kbd>Ctrl</kbd>+<kbd>Z</kbd>.</li>
+  </ul>
+</section>
+
+<!-- ============ REVIEW ============ -->
+<section id="review">
+  <h2><span class="num">16</span> Review queue and flags</h2>
+  <p class="kicker">The app checks each slice for common problems and lists the ones that need your eyes.</p>
+
+  <div class="side narrow-img" style="grid-template-columns: minmax(0, 0.6fr) minmax(0, 1.4fr)">
+    <figure>
+      <img src="img/review-queue.webp" alt="The review queue panel" width="402" height="175" />
+      <figcaption>Step through flagged slices.</figcaption>
+    </figure>
+    <div>
+      <p>Use <span class="ui">Previous</span> / <span class="ui">Next</span> to jump between flagged slices, and <span class="ui">Mark reviewed</span> once a slice looks right. You can also mark several slices at once from the right-click menu.</p>
+    </div>
+  </div>
+
+  <table>
+    <thead><tr><th>Flag</th><th>What it means</th><th>What to do</th></tr></thead>
+    <tbody>
+      <tr><td><span class="flag">no-frame</span></td><td>The yellow scan frame wasn't found on the camera image.</td><td>Image Setup → <em>Place at fit centre</em>, or enter the edges.</td></tr>
+      <tr><td><span class="flag">centre-mismatch</span></td><td>The frame's centre disagrees with the fit parameters by more than 2 px.</td><td>Check the frame in Image Setup.</td></tr>
+      <tr><td><span class="flag">no-front-panel</span> <span class="flag">scale-missing</span></td><td>No Front Panel image, or its scale couldn't be read.</td><td>Type the px/mm scale in Image Setup.</td></tr>
+      <tr><td><span class="flag">scale-fallback</span> <span class="flag">scale-mismatch</span></td><td>The scale was borrowed from the previous slice, or doesn't match the scan step.</td><td>Check the scale in Image Setup.</td></tr>
+      <tr><td><span class="flag">empty-region</span> <span class="flag">low-n</span></td><td>Foreground or Background has no cells (or only 1–4).</td><td>Check the segmentation.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ============ EXPORT ============ -->
+<section id="export">
+  <h2><span class="num">17</span> Saving and exporting</h2>
+  <p class="kicker">Everything is saved to your own computer as normal files.</p>
+
+  <div class="side narrow-img" style="grid-template-columns: minmax(0, 0.6fr) minmax(0, 1.4fr)">
+    <figure>
+      <img src="img/exports.webp" alt="The exports panel" width="402" height="402" />
+      <figcaption>The Exports panel (bottom left).</figcaption>
+    </figure>
+    <div>
+      <table>
+        <tbody>
+          <tr><td><code>results.csv</code></td><td>One row per slice and region: N, median, quartiles, mean, SD, settings, threshold, scale and flags. <strong>This is the file for your statistics.</strong></td></tr>
+          <tr><td><code>cells.csv</code></td><td>Every scan point of the selected slice: position, region, Shift, FWHM and Amplitude.</td></tr>
+          <tr><td>mask PNG</td><td>The black-and-white mask you drew.</td></tr>
+          <tr><td>Region map PNG</td><td>The scan grid coloured by region.</td></tr>
+          <tr><td>Overlay PNG</td><td>The viewer image with the regions on top.</td></tr>
+          <tr><td>Cropped BF PNG</td><td>The brightfield image cropped to the scan area.</td></tr>
+          <tr><td>Save session (.json)</td><td>Your whole piece of work: masks, settings, frame and scale corrections, review marks and dataset names.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="callout">
+    <span class="ci">💾</span>
+    <div><p><strong>Resuming work:</strong> open the same data folder, then <span class="ui">Open session…</span> and pick the <code>.json</code> file. Slices are matched by their folder names, so renaming them in the app never breaks a session. Sessions from older versions of the app still open.</p></div>
+  </div>
+</section>
+
+<!-- ============ SHORTCUTS ============ -->
+<section id="shortcuts">
+  <h2><span class="num">18</span> Shortcuts</h2>
+  <div class="side">
+    <div>
+      <h3 style="margin-top:0">Keyboard</h3>
+      <table>
+        <tbody>
+          <tr><td><kbd>L</kbd> <kbd>P</kbd> <kbd>S</kbd> <kbd>G</kbd> <kbd>B</kbd> <kbd>E</kbd></td><td>Lasso, Polygon, Marquee, Bucket, Brush, Eraser</td></tr>
+          <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Smaller / bigger brush</td></tr>
+          <tr><td><kbd>M</kbd> <kbd>R</kbd></td><td>Show / hide Mask, Regions</td></tr>
+          <tr><td>hold <kbd>`</kbd></td><td>Hide all overlays while held</td></tr>
+          <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Previous / next slice</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Undo / redo</td></tr>
+          <tr><td><kbd>Enter</kbd> / <kbd>Esc</kbd></td><td>Close / cancel a polygon; close windows</td></tr>
+          <tr><td><kbd>F1</kbd> or <kbd>?</kbd></td><td>Open the in-app help</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div>
+      <h3 style="margin-top:0">Mouse</h3>
+      <table>
+        <tbody>
+          <tr><td>Scroll wheel</td><td>Zoom (viewer, spectrum, 3D)</td></tr>
+          <tr><td><kbd>Space</kbd> + drag, middle-drag</td><td>Pan</td></tr>
+          <tr><td><kbd>Alt</kbd> + draw</td><td>Erase with any tool</td></tr>
+          <tr><td>Click a map</td><td>Show it in the viewer</td></tr>
+          <tr><td>Right-click a point</td><td>Spectrum and view options</td></tr>
+          <tr><td>Right-click a slice / stack</td><td>Rename, compare, review, remove</td></tr>
+          <tr><td><kbd>Ctrl</kbd> / <kbd>Shift</kbd> + click</td><td>Select several slices</td></tr>
+          <tr><td>Double-click a graph label</td><td>Rename it (comparison graph)</td></tr>
+          <tr><td>Hover a dropdown or number</td><td>Scroll the wheel to step through values</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <p>Small <span class="ui">?</span> badges next to many controls in the app explain them in place.</p>
+</section>
+
+<!-- ============ FAQ ============ -->
+<section id="faq">
+  <h2><span class="num">19</span> Tips and troubleshooting</h2>
+
+  <div class="cards">
+    <div class="card"><h4>The outline looks ragged</h4><p>Segment on the Shift map instead of the camera image, then use <span class="ui">Fill holes</span> and <span class="ui">Remove small</span>. Touch up with the Lasso.</p></div>
+    <div class="card"><h4>Otsu picked the wrong side</h4><p>Switch the polarity (<span class="ui">Dark</span> ↔ <span class="ui">Bright</span>, or <span class="ui">Low</span> ↔ <span class="ui">High</span>), or click <span class="ui">Invert</span>.</p></div>
+    <div class="card"><h4>The grid is in the wrong place</h4><p>Open <span class="ui">Image Setup</span> and adjust the frame, or use <span class="ui">Place at fit centre</span>.</p></div>
+    <div class="card"><h4>No spectrum when I right-click</h4><p>The scan folder needs its <code>Spectra</code> sub-folder. Load the folder again with it included.</p></div>
+    <div class="card"><h4>The 3D button is greyed out</h4><p>Select a slice that belongs to a stack of two or more slices. Try <span class="ui">One stack</span> grouping if your slices were split up.</p></div>
+    <div class="card"><h4>Is my data uploaded?</h4><p>No. All processing happens inside your browser. Nothing is sent anywhere, and the app also works offline from a saved copy.</p></div>
+  </div>
+</section>
+
+<footer>Brillouin Map Analyzer · User Manual · <a href="../index.html">Open the app</a></footer>
+</main>
+</div>
+
+<div class="lightbox" id="lightbox" role="dialog" aria-label="Enlarged screenshot"><img alt="" /></div>
+
+<script>
+  // Click a screenshot to see it full size
+  const lb = document.getElementById('lightbox');
+  const lbImg = lb.querySelector('img');
+  document.querySelectorAll('main figure img').forEach((img) => {
+    img.loading = 'lazy';
+    img.addEventListener('click', () => {
+      lbImg.src = img.src;
+      lbImg.alt = img.alt;
+      lb.classList.add('open');
+    });
+  });
+  lb.addEventListener('click', () => lb.classList.remove('open'));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') lb.classList.remove('open'); });
+
+  // Highlight the current section in the contents
+  const links = [...document.querySelectorAll('nav.toc a')];
+  const byId = new Map(links.map((a) => [a.getAttribute('href').slice(1), a]));
+  const obs = new IntersectionObserver((entries) => {
+    for (const en of entries) {
+      if (!en.isIntersecting) continue;
+      links.forEach((a) => a.classList.remove('active'));
+      byId.get(en.target.id)?.classList.add('active');
+    }
+  }, { rootMargin: '-20% 0px -70% 0px' });
+  document.querySelectorAll('main section[id]').forEach((s) => obs.observe(s));
+</script>
+</body>
+</html>
