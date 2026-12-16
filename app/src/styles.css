@@ -2196,8 +2196,10 @@ button.workflow-step-btn:hover:not(:disabled) {
 }
 
 .comparison-modal {
+  position: relative;
   width: min(980px, 96vw);
   max-height: 94vh;
+  max-width: calc(100vw - 16px);
   overflow: auto;
   padding: 16px;
   background: var(--bg-card);
@@ -2382,4 +2384,32 @@ button.workflow-step-btn:hover:not(:disabled) {
   margin: 6px 0 0;
   font-size: 10.5px;
   line-height: 1.35;
+}
+
+/* Comparison graph window resized or maximized: the graph fills the room the controls leave */
+.comparison-modal.sized {
+  overflow: hidden;
+}
+.comparison-modal.sized > * {
+  flex: none;
+}
+.comparison-modal.sized > .comparison-graph {
+  flex: 1 1 auto;
+  min-height: 200px;
+}
+.comparison-modal.sized .comparison-graph-figure {
+  position: absolute;
+  inset: 0;
+}
+.comparison-modal.sized .comparison-graph svg {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+}
+.comparison-modal.sized .comparison-conditions {
+  max-height: 30vh;
+  overflow: auto;
+}
+.comparison-modal.resizing {
+  user-select: none;
 }

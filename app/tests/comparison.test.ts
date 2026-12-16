@@ -388,4 +388,29 @@ describe('replicates (SuperPlots)', () => {
     expect(pooled).not.toContain('Replicate means');
     expect(pooled).toContain('>n = 3 samples<');
   });
+
+  it('widens the replicate legend for long names only when the figure is wider', () => {
+    const long = 'Untreated control spheroids, day 3';
+    const reps = summarizeReplicates(buildReplicates(members, false), 'shift');
+    const cond = {
+      label: long,
+      boxes: computeComparisonBoxes(poolComparisonValues(members.flatMap((m) => m.slices), 'shift')),
+      replicates: reps,
+    };
+    const opts = {
+      conditions: [cond],
+      xTitle: 'Condition',
+      yTitle: 'Shift (GHz)',
+      regionLabels: { fg: 'Foreground', bg: 'Background' },
+      theme: 'light' as const,
+      showReplicates: true,
+    };
+    // Default 760-unit figure: fixed legend, long name shortened
+    expect(buildComparisonSvg(opts)).toContain('…');
+    // Wide figure (maximized window): the whole name fits
+    const wide = buildComparisonSvg({ ...opts, width: 1500, height: 600 });
+    expect(wide).toContain(`>${long}<`);
+    expect(wide).not.toContain('…');
+    expect(wide).toContain('width="1500" height="600"');
+  });
 });

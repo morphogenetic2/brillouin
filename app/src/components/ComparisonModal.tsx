@@ -16,7 +16,7 @@ import {
 import type { SpectrumExportFormat, SpectrumExportTheme } from '../core/imageEncoders';
 import type { ParameterKey } from '../core/types';
 import { exportSpectrumGraphic } from '../utils/canvasExports';
-import { IconCloseWin, IconDownload, IconTrash } from './Icons';
+import { IconCloseWin, IconDownload, IconMaximizeWin, IconRestoreWin, IconTrash } from './Icons';
 
 export interface ComparisonMemberView {
   kind: 'slice' | 'stack';
@@ -111,6 +111,16 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
   const [isExporting, setIsExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const graphRef = useRef<HTMLDivElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
+  // Window size: default, dragged by the corner, or maximized
+  const [isMaximized, setIsMaximized] = useState(false);
+  const [modalSize, setModalSize] = useState<{ w: number; h: number } | null>(null);
+  const [isResizing, setIsResizing] = useState(false);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const backdropPressRef = useRef(false);
+  // Graph area in CSS px, once the window has been resized or maximized
+  const [graphArea, setGraphArea] = useState<{ w: number; h: number } | null>(null);
+  const sized = isMaximized || modalSize !== null;
   const inputRef = useRef<HTMLInputElement>(null);
 
   const xTitle = text.xTitle ?? DEFAULT_X_TITLE;
@@ -168,7 +178,85 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
     showN,
     showReplicates: mode === 'replicates',
   };
-  const screenSvg = buildComparisonSvg({ ...svgOptions, interactive: true });
+  // Default window: the standard 760 x 480 figure, scaled to fit. Resized or maximized: the
+  // figure takes the graph area's size, so long names and the replicate legend get real room
+  // instead of just bigger text. Exports use the same size (x2 for raster formats).
+  // A small area is filled by a scaled-down figure that is still at least 760 x 480 units.
+  const fit =
+    sized && graphArea && graphArea.w > 0 && graphArea.h > 0
+      ? Math.min(1, graphArea.w / COMPARISON_SVG_WIDTH, graphArea.h / COMPARISON_SVG_HEIGHT)
+      : 0;
+  const figW = fit > 0 ? Math.round(graphArea!.w / fit) : COMPARISON_SVG_WIDTH;
+  const figH = fit > 0 ? Math.round(graphArea!.h / fit) : COMPARISON_SVG_HEIGHT;
+  const screenSvg = buildComparisonSvg({ ...svgOptions, width: figW, height: figH, interactive: true });
+
+  useEffect(() => {
+    const el = graphRef.current;
+    if (!sized || !el) {
+      setGraphArea(null);
+      return;
+    }
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      // Border of the frame is not drawing area
+      setGraphArea({ w: Math.max(0, r.width - 2), h: Math.max(0, r.height - 2) });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [sized]);
+
+  useEffect(() => () => resizeCleanupRef.current?.(), []);
+
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    resizeCleanupRef.current?.();
+    const shell = shellRef.current;
+    if (!shell) return;
+    const rect = shell.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    setIsMaximized(false);
+    setIsResizing(true);
+    // The window stays centred, so it grows by twice the pointer movement
+    const calc = (ev: PointerEvent) => ({
+      w: Math.max(640, Math.min(window.innerWidth - 16, Math.round(rect.width + (ev.clientX - startX) * 2))),
+      h: Math.max(480, Math.min(window.innerHeight - 16, Math.round(rect.height + (ev.clientY - startY) * 2))),
+    });
+    const onMove = (ev: PointerEvent) => setModalSize(calc(ev));
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      resizeCleanupRef.current = null;
+    };
+    const onUp = (ev: PointerEvent) => {
+      setModalSize(calc(ev));
+      setIsResizing(false);
+      cleanup();
+    };
+    const onCancel = () => {
+      setIsResizing(false);
+      cleanup();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    resizeCleanupRef.current = cleanup;
+  };
+
+  const resetWindowSize = () => {
+    setIsMaximized(false);
+    setModalSize(null);
+  };
+
+  const shellStyle: React.CSSProperties | undefined = isMaximized
+    ? { width: '98vw', height: '96vh', maxHeight: '96vh' }
+    : modalSize
+      ? { width: modalSize.w, height: modalSize.h, maxHeight: 'none' }
+      : undefined;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -209,7 +297,7 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
     const svgRect = svgEl?.getBoundingClientRect();
     // The figure may be letterboxed (max-height), so take the limiting axis
     const scale = svgRect
-      ? Math.min(svgRect.width / COMPARISON_SVG_WIDTH, svgRect.height / COMPARISON_SVG_HEIGHT)
+      ? Math.min(svgRect.width / figW, svgRect.height / figH)
       : 1;
     const isVertical = key === 'yTitle';
     const width = Math.max(140, isVertical ? r.height + 40 : r.width + 40);
@@ -257,11 +345,11 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
     setIsExporting(true);
     setExportError(null);
     try {
-      const svg = buildComparisonSvg({ ...svgOptions, interactive: false });
+      const svg = buildComparisonSvg({ ...svgOptions, width: figW, height: figH, interactive: false });
       await exportSpectrumGraphic(
         svg,
-        COMPARISON_SVG_WIDTH,
-        COMPARISON_SVG_HEIGHT,
+        figW,
+        figH,
         format,
         `comparison_${param}_${mode === 'replicates' ? 'replicate-means' : 'pooled'}_${theme}`,
       );
@@ -279,10 +367,19 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Comparison graph"
-      onClick={onClose}
+      // Close on a click that starts and ends on the backdrop (not a resize drag that ends there)
+      onPointerDown={(e) => {
+        backdropPressRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && backdropPressRef.current) onClose();
+        backdropPressRef.current = false;
+      }}
     >
       <div
-        className="panel comparison-modal"
+        ref={shellRef}
+        className={`panel comparison-modal${sized ? ' sized' : ''}${isResizing ? ' resizing' : ''}`}
+        style={shellStyle}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="comparison-modal-header">
@@ -292,9 +389,23 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
               ({conditions.length}/{MAX_COMPARISON_CONDITIONS} columns)
             </span>
           </div>
-          <button type="button" className="modal-win-btn modal-win-close" title="Close (Esc)" aria-label="Close comparison graph" onClick={onClose}>
-            <IconCloseWin />
-          </button>
+          <div className="modal-win-controls">
+            <button
+              type="button"
+              className={`modal-win-btn${isMaximized ? ' active' : ''}`}
+              aria-label={isMaximized ? 'Restore window size' : 'Maximize window'}
+              title={isMaximized ? 'Restore' : 'Maximize'}
+              onClick={() => {
+                setIsMaximized((v) => !v);
+                setModalSize(null);
+              }}
+            >
+              {isMaximized ? <IconRestoreWin /> : <IconMaximizeWin />}
+            </button>
+            <button type="button" className="modal-win-btn modal-win-close" title="Close (Esc)" aria-label="Close comparison graph" onClick={onClose}>
+              <IconCloseWin />
+            </button>
+          </div>
         </div>
 
         <div className="comparison-toolbar">
@@ -350,7 +461,7 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
           style={{ background: theme === 'light' ? '#ffffff' : '#0b1220' }}
           onDoubleClick={handleDoubleClick}
         >
-          <div dangerouslySetInnerHTML={{ __html: screenSvg }} />
+          <div className="comparison-graph-figure" dangerouslySetInnerHTML={{ __html: screenSvg }} />
           {editing && (
             <input
               ref={inputRef}
@@ -593,7 +704,7 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
           <span className="muted" style={{ fontSize: 11, flex: 1 }}>
             {format === 'svg'
               ? 'Scalable vector graphic, editable in Illustrator / Inkscape.'
-              : `Raster image, ${COMPARISON_SVG_WIDTH * 2} × ${COMPARISON_SVG_HEIGHT * 2} px.`}
+              : `Raster image, ${figW * 2} × ${figH * 2} px${sized ? ' (follows the window size)' : ''}.`}
           </span>
           <button
             type="button"
@@ -605,6 +716,19 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
           </button>
         </div>
         {exportError && <div className="error-banner">{exportError}</div>}
+
+        <div
+          role="separator"
+          aria-label="Resize comparison graph window"
+          title="Drag to resize (double-click to reset)"
+          className={`corner-resize-handle${isResizing ? ' dragging' : ''}`}
+          onPointerDown={handleResizePointerDown}
+          onDoubleClick={resetWindowSize}
+        >
+          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+            <path d="M12 3L3 12M12 7L7 12M12 11L11 12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+        </div>
       </div>
     </div>
   );

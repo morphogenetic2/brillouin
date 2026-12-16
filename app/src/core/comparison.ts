@@ -404,7 +404,8 @@ export function buildComparisonSvg(o: ComparisonSvgOptions): string {
     (o.showReplicates ?? false) && conds.some((c) => (c.replicates?.length ?? 0) > 0);
   const twoLineN = showN && conds.some((c) => c.counts !== undefined);
 
-  const legendW = showDots ? 168 : 0;
+  // Replicate legend: 168 units, wider (up to a fifth of the figure) when names need it
+  const legendW = showDots ? replicateLegendWidth(conds, w) : 0;
   const padL = 92;
   const padR = 24 + legendW;
   const padT = 58;
@@ -599,6 +600,19 @@ export function buildComparisonSvg(o: ComparisonSvgOptions): string {
     parts.join('') +
     `</svg>`
   );
+}
+
+const LEGEND_MIN_W = 168;
+
+function replicateLegendWidth(conds: readonly ComparisonConditionData[], w: number): number {
+  let need = approxTextWidth('Replicate means', 11);
+  for (const c of conds) {
+    if (!c.replicates?.length) continue;
+    need = Math.max(need, approxTextWidth(c.label, 11));
+    for (const r of c.replicates) need = Math.max(need, 16 + approxTextWidth(r.label, 11));
+  }
+  const cap = Math.max(LEGEND_MIN_W, Math.round(w * 0.2));
+  return Math.min(cap, Math.max(LEGEND_MIN_W, Math.ceil(need) + 18));
 }
 
 /** Member colour legend (right of the plot), one block per condition. */
