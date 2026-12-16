@@ -15,7 +15,10 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const APP_DIR = path.resolve(HERE, '../..');
 export const DIST_HTML = path.join(APP_DIR, 'dist', 'index.html');
 export const HELP_IMG_DIR = path.join(APP_DIR, 'help', 'img');
-export const TESTDATA_DIR = path.resolve(APP_DIR, '..', 'testdata', 'brillouin_test_data');
+// Folder that holds the dataset folders; override with BMA_TESTDATA_DIR when they live elsewhere
+export const TESTDATA_DIR = process.env.BMA_TESTDATA_DIR
+  ? path.resolve(process.env.BMA_TESTDATA_DIR)
+  : path.resolve(APP_DIR, '..', 'testdata', 'brillouin_test_data');
 
 /**
  * Copies a dataset folder without the (huge) raw Spectra sub-folders: only the top-level files of

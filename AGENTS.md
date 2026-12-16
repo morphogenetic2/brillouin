@@ -69,7 +69,7 @@ npm run dev         # local Vite dev server
 
 ### User Manual Screenshots
 - The manual lives in `app/help/` (`index.html` + `img/*.webp`) and is copied into `dist/help/` by `npm run build`.
-- Screenshots are taken with Playwright (headless Edge) by the scripts in `app/scripts/manual/`, using the real `testdata/brillouin_test_data/testdata` dataset (git-ignored; Spectra folders are skipped in a temp copy). `common.mjs` has the shared helpers, `explore.mjs` dumps the slice list + a PNG, and one script per manual figure writes into `help/img/` (e.g. `comparison.mjs`).
+- Screenshots are taken with Playwright (headless Edge) by the scripts in `app/scripts/manual/`, using the real `testdata/brillouin_test_data/testdata` dataset (git-ignored; Spectra folders are skipped in a temp copy). `common.mjs` has the shared helpers, `explore.mjs` dumps the slice list + a PNG, and one script per manual figure writes into `help/img/` (e.g. `comparison.mjs`, `stats.mjs`). If the dataset folders live elsewhere, set `BMA_TESTDATA_DIR` to the folder that contains `testdata/`.
 - When a feature's UI changes: `npm run build`, run (or add) its script from `app/`, update the `<img width height>` it logs in `help/index.html`, then `npm run build` again so `dist/help` matches.
 
 ### Cloudflare Deployment

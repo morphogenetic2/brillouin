@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   addComparisonEntry,
   buildComparisonSvg,
+  buildReplicates,
+  formatComparisonCount,
+  groupComparisonEntries,
+  removeComparisonMember,
+  replicateCounts,
+  summarizeReplicates,
+  ungroupComparisonEntry,
+  type ComparisonMember,
   regionsToShow,
   collectRegionValues,
   computeComparisonBoxes,
@@ -126,28 +134,67 @@ describe('session display names', () => {
 });
 
 describe('comparison set', () => {
-  const entry = (i: number, kind: 'slice' | 'stack' = 'slice'): ComparisonEntry => ({
-    uid: `u${i}`,
+  const member = (i: number, kind: 'slice' | 'stack' = 'slice'): ComparisonMember => ({
     kind,
     sourceKey: `k${i}`,
     sliceIds: [`k${i}`],
   });
+  const col = (i: number): ComparisonEntry => ({ uid: `u${i}`, members: [member(i)] });
 
-  it('caps at four conditions and rejects duplicates', () => {
+  it('caps at four columns and rejects duplicates', () => {
     let list: ComparisonEntry[] = [];
     for (let i = 0; i < MAX_COMPARISON_CONDITIONS; i++) {
-      const r = addComparisonEntry(list, entry(i));
+      const r = addComparisonEntry(list, `u${i}`, member(i));
       expect(r.result).toBe('added');
       list = r.entries;
     }
-    expect(addComparisonEntry(list, entry(9)).result).toBe('full');
-    expect(addComparisonEntry(list.slice(0, 2), { ...entry(1), uid: 'other' }).result).toBe(
-      'duplicate',
-    );
+    expect(addComparisonEntry(list, 'x', member(9)).result).toBe('full');
+    expect(addComparisonEntry(list.slice(0, 2), 'other', member(1)).result).toBe('duplicate');
     // Same key but a different kind is a different dataset
-    expect(addComparisonEntry(list.slice(0, 2), { ...entry(1, 'stack'), uid: 'x' }).result).toBe(
-      'added',
-    );
+    expect(addComparisonEntry(list.slice(0, 2), 'x', member(1, 'stack')).result).toBe('added');
+  });
+
+  it('groups columns into one, which frees columns and still rejects duplicates', () => {
+    const list = [col(0), col(1), col(2), col(3)];
+    const grouped = groupComparisonEntries(list, ['u1', 'u3', 'u2'], '  Drug  A ');
+    expect(grouped.map((e) => e.uid)).toEqual(['u0', 'u1']);
+    expect(grouped[1]!.members.map((m) => m.sourceKey)).toEqual(['k1', 'k3', 'k2']);
+    expect(grouped[1]!.labelOverride).toBe('Drug A');
+    // A group is one column: room for more, and its members still count as added
+    expect(addComparisonEntry(grouped, 'n', member(7)).result).toBe('added');
+    expect(addComparisonEntry(grouped, 'n', member(3)).result).toBe('duplicate');
+    // Fewer than two existing columns: nothing to group
+    expect(groupComparisonEntries(list, ['u1', 'nope'])).toEqual(list);
+  });
+
+  it('drags one column onto another (members appended to the target)', () => {
+    const g = groupComparisonEntries([col(0), col(1), col(2)], ['u2', 'u0']);
+    expect(g.map((e) => e.uid)).toEqual(['u1', 'u2']);
+    expect(g[1]!.members.map((m) => m.sourceKey)).toEqual(['k2', 'k0']);
+    expect(g[1]!.labelOverride).toBeUndefined();
+  });
+
+  it('ungroups in place unless that goes over the column limit', () => {
+    let n = 0;
+    const uid = () => `new${++n}`;
+    const grouped = groupComparisonEntries([col(0), col(1), col(2)], ['u0', 'u1'], 'G');
+    const r = ungroupComparisonEntry(grouped, 'u0', uid);
+    expect(r.result).toBe('ok');
+    expect(r.entries.map((e) => e.members[0]!.sourceKey)).toEqual(['k0', 'k1', 'k2']);
+    expect(r.entries.every((e) => e.labelOverride === undefined)).toBe(true);
+
+    const big = groupComparisonEntries([col(0), col(1), col(2), col(3)], ['u0', 'u1', 'u2']);
+    const full = ungroupComparisonEntry([...big, col(5), col(6)], 'u0', uid);
+    expect(full.result).toBe('full');
+    expect(full.entries).toHaveLength(4);
+  });
+
+  it('removes members, dropping the group name at one member and the column at none', () => {
+    const g = groupComparisonEntries([col(0), col(1)], ['u0', 'u1'], 'G');
+    const one = removeComparisonMember(g, 'u0', 0);
+    expect(one[0]!.members.map((m) => m.sourceKey)).toEqual(['k1']);
+    expect(one[0]!.labelOverride).toBeUndefined();
+    expect(removeComparisonMember(one, 'u0', 0)).toEqual([]);
   });
 
   it('collects only finite Foreground / Background values', () => {
@@ -258,5 +305,87 @@ describe('comparison SVG', () => {
 
   it('handles an empty comparison set', () => {
     expect(buildComparisonSvg({ ...base, conditions: [] })).toContain('No conditions added yet');
+  });
+});
+
+describe('replicates (SuperPlots)', () => {
+  // Three stacks of two slices; each stack has hundreds of cells
+  const slice = (id: string, fgVal: number, nFg: number, bgVal: number, nBg: number) => {
+    const vals = [...Array(nFg).fill(fgVal), ...Array(nBg).fill(bgVal)];
+    const regs = [...Array(nFg).fill(F), ...Array(nBg).fill(B)];
+    return { id, label: id, maps: mapsOf(vals), regions: Uint8Array.from(regs) };
+  };
+  const members = [
+    { label: 'Rep A', slices: [slice('a1', 1, 400, 10, 300), slice('a2', 3, 400, 10, 300)] },
+    { label: 'Rep B', slices: [slice('b1', 5, 500, 11, 200)] },
+    { label: 'Rep C', slices: [slice('c1', 7, 300, 12, 100), slice('c2', 9, 100, 12, 100)] },
+  ];
+
+  it('treats each member as one replicate, pooling its slices', () => {
+    const reps = buildReplicates(members, false);
+    expect(reps.map((r) => r.label)).toEqual(['Rep A', 'Rep B', 'Rep C']);
+    const sum = summarizeReplicates(reps, 'shift');
+    expect(sum[0]!.mean.fg).toBe(2);
+    expect(sum[2]!.mean.fg).toBe(7.5);
+    expect(sum[1]!.n).toEqual({ fg: 500, bg: 200 });
+  });
+
+  it('reports far fewer replicates than pooled cells', () => {
+    const sum = summarizeReplicates(buildReplicates(members, false), 'shift');
+    const fg = replicateCounts(sum, 'fg');
+    expect(fg).toEqual({ samples: 3, cells: 1700 });
+    expect(fg.cells / fg.samples).toBeGreaterThan(500);
+    expect(formatComparisonCount(fg)).toBe('n = 3 samples (1,700 cells)');
+    // The pooled box uses every cell
+    const pooled = computeComparisonBoxes(
+      poolComparisonValues(members.flatMap((m) => m.slices), 'shift'),
+    );
+    expect(pooled.fg.n).toBe(1700);
+  });
+
+  it('can make each slice its own replicate, counting a repeated slice once', () => {
+    const dup = [...members, { label: 'Again', slices: [members[0]!.slices[0]!] }];
+    const reps = buildReplicates(dup, true);
+    expect(reps.map((r) => r.label)).toEqual(['a1', 'a2', 'b1', 'c1', 'c2']);
+    const fg = replicateCounts(summarizeReplicates(reps, 'shift'), 'fg');
+    expect(fg).toEqual({ samples: 5, cells: 1700 });
+    // Pooling also counts a slice listed twice only once
+    expect(poolComparisonValues(dup.flatMap((m) => m.slices), 'shift').fg).toHaveLength(1700);
+  });
+
+  it('only counts replicates that have cells in the region', () => {
+    const unseg = { label: 'Unsegmented', slices: [slice('u', 0, 0, 10, 50)] };
+    const sum = summarizeReplicates(buildReplicates([members[1]!, unseg], false), 'shift');
+    expect(Number.isNaN(sum[1]!.mean.fg)).toBe(true);
+    expect(replicateCounts(sum, 'fg')).toEqual({ samples: 1, cells: 500 });
+    expect(formatComparisonCount(replicateCounts(sum, 'fg'))).toBe('n = 1 sample (500 cells)');
+  });
+
+  it('draws replicate dots, a member legend and both counts', () => {
+    const reps = summarizeReplicates(buildReplicates(members, false), 'shift');
+    const pool = poolComparisonValues(members.flatMap((m) => m.slices), 'shift');
+    const cond = {
+      label: 'Group',
+      boxes: computeComparisonBoxes(pool),
+      counts: { fg: replicateCounts(reps, 'fg'), bg: replicateCounts(reps, 'bg') },
+      replicates: reps,
+    };
+    const opts = {
+      conditions: [cond],
+      xTitle: 'Condition',
+      yTitle: 'Shift (GHz)',
+      regionLabels: { fg: 'Foreground', bg: 'Background' },
+      theme: 'light' as const,
+    };
+    const withDots = buildComparisonSvg({ ...opts, showReplicates: true, showOutliers: false });
+    expect(withDots.match(/r="5.5"/g)?.length).toBe(6); // 3 replicates x FG and BG
+    expect(withDots).toContain('>Replicate means<');
+    expect(withDots).toContain('>Rep B<');
+    expect(withDots).toContain('>n = 3 samples<');
+    expect(withDots).toContain('>(1,700 cells)<');
+    const pooled = buildComparisonSvg({ ...opts, showReplicates: false, showOutliers: false });
+    expect(pooled).not.toContain('r="5.5"');
+    expect(pooled).not.toContain('Replicate means');
+    expect(pooled).toContain('>n = 3 samples<');
   });
 });

@@ -1,11 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildComparisonSvg,
+  buildReplicates,
   COMPARISON_SVG_HEIGHT,
   COMPARISON_SVG_WIDTH,
   computeComparisonBoxes,
   MAX_COMPARISON_CONDITIONS,
   poolComparisonValues,
+  replicateColor,
+  replicateCounts,
+  summarizeReplicates,
   type ComparisonRegion,
   type ComparisonSliceInput,
 } from '../core/comparison';
@@ -14,15 +18,26 @@ import type { ParameterKey } from '../core/types';
 import { exportSpectrumGraphic } from '../utils/canvasExports';
 import { IconCloseWin, IconDownload, IconTrash } from './Icons';
 
+export interface ComparisonMemberView {
+  kind: 'slice' | 'stack';
+  /** Dataset display name. */
+  label: string;
+  slices: readonly ComparisonSliceInput[];
+}
+
+/** One column of the graph: a single dataset or a group of several. */
 export interface ComparisonConditionInput {
   uid: string;
-  kind: 'slice' | 'stack';
   /** Label shown in the graph (override, else the dataset's display name). */
   label: string;
   /** Dataset display name, restored when an edited label is cleared. */
   defaultLabel: string;
-  slices: readonly ComparisonSliceInput[];
+  /** Each slice is its own replicate instead of one replicate per member. */
+  replicatePerSlice: boolean;
+  members: readonly ComparisonMemberView[];
 }
+
+export type ComparisonDisplayMode = 'pooled' | 'replicates';
 
 /** Editable text of the graph that is not tied to a condition (kept by the app between opens). */
 export interface ComparisonGraphText {
@@ -50,6 +65,11 @@ interface ComparisonModalProps {
   onRenameCondition: (uid: string, label: string | null) => void;
   onRemoveCondition: (uid: string) => void;
   onClearConditions: () => void;
+  /** Merges columns into one group; the first uid keeps its place. */
+  onGroupConditions: (uids: string[], label?: string) => void;
+  onUngroupCondition: (uid: string) => void;
+  onRemoveMember: (uid: string, memberIndex: number) => void;
+  onSetReplicatePerSlice: (uid: string, perSlice: boolean) => void;
   onClose: () => void;
 }
 
@@ -71,6 +91,10 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
   onRenameCondition,
   onRemoveCondition,
   onClearConditions,
+  onGroupConditions,
+  onUngroupCondition,
+  onRemoveMember,
+  onSetReplicatePerSlice,
   onClose,
 }) => {
   const [param, setParam] = useState<ParameterKey>(initialParam);
@@ -79,6 +103,11 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
   const [showOutliers, setShowOutliers] = useState(true);
   const [showN, setShowN] = useState(true);
   const [editing, setEditing] = useState<EditingState | null>(null);
+  const [modeChoice, setModeChoice] = useState<ComparisonDisplayMode | null>(null);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [groupDraft, setGroupDraft] = useState<string | null>(null);
+  const [dragUid, setDragUid] = useState<string | null>(null);
+  const [dropUid, setDropUid] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const graphRef = useRef<HTMLDivElement>(null);
@@ -91,36 +120,65 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
     ...(text.regionLabels ?? {}),
   };
 
-  // Pooled boxes per condition (recomputed only when the data or the parameter changes)
+  // Replicate means are the default as soon as one column is a real group
+  const defaultMode: ComparisonDisplayMode = conditions.some((c) => c.members.length >= 2)
+    ? 'replicates'
+    : 'pooled';
+  const mode = modeChoice ?? defaultMode;
+
+  // Drop selections of columns that went away (grouped, removed)
+  useEffect(() => {
+    setSelected((prev) => {
+      const live = new Set(conditions.map((c) => c.uid));
+      const next = new Set([...prev].filter((u) => live.has(u)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [conditions]);
+
+  // Box from every cell of every member; one mean per replicate (recomputed only when the
+  // data or the parameter changes)
   const conditionData = useMemo(
     () =>
-      conditions.map((c) => ({
-        uid: c.uid,
-        boxes: computeComparisonBoxes(poolComparisonValues(c.slices, param)),
-      })),
+      conditions.map((c) => {
+        const allSlices = c.members.flatMap((m) => m.slices);
+        const replicates = summarizeReplicates(
+          buildReplicates(c.members, c.replicatePerSlice),
+          param,
+        );
+        return {
+          uid: c.uid,
+          boxes: computeComparisonBoxes(poolComparisonValues(allSlices, param)),
+          replicates,
+          counts: {
+            fg: replicateCounts(replicates, 'fg'),
+            bg: replicateCounts(replicates, 'bg'),
+          },
+        };
+      }),
     [conditions, param],
   );
 
   const svgOptions = {
-    conditions: conditions.map((c, i) => ({ label: c.label, boxes: conditionData[i]!.boxes })),
+    conditions: conditions.map((c, i) => ({ label: c.label, ...conditionData[i]! })),
     xTitle,
     yTitle,
     regionLabels,
     theme,
     showOutliers,
     showN,
+    showReplicates: mode === 'replicates',
   };
   const screenSvg = buildComparisonSvg({ ...svgOptions, interactive: true });
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || editing) return;
+      if (e.key !== 'Escape' || editing || groupDraft !== null) return;
       e.preventDefault();
       onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [editing, onClose]);
+  }, [editing, groupDraft, onClose]);
 
   useEffect(() => {
     if (editing) {
@@ -205,7 +263,7 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
         COMPARISON_SVG_WIDTH,
         COMPARISON_SVG_HEIGHT,
         format,
-        `comparison_${param}_${theme}`,
+        `comparison_${param}_${mode === 'replicates' ? 'replicate-means' : 'pooled'}_${theme}`,
       );
     } catch (err) {
       setExportError(err instanceof Error ? err.message : String(err));
@@ -231,7 +289,7 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
           <div style={{ fontSize: 15, fontWeight: 600 }}>
             Comparison graph{' '}
             <span className="muted" style={{ fontSize: 12, fontWeight: 400 }}>
-              ({conditions.length}/{MAX_COMPARISON_CONDITIONS} conditions)
+              ({conditions.length}/{MAX_COMPARISON_CONDITIONS} columns)
             </span>
           </div>
           <button type="button" className="modal-win-btn modal-win-close" title="Close (Esc)" aria-label="Close comparison graph" onClick={onClose}>
@@ -252,13 +310,34 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
               <option value="amplitude">Amplitude</option>
             </select>
           </label>
+          <div className="comparison-field">
+            <span className="muted">Show</span>
+            <div className="segmented" role="group" aria-label="Display mode">
+              <button
+                type="button"
+                className={mode === 'pooled' ? 'active' : ''}
+                title="Boxes from all cells of all members"
+                onClick={() => setModeChoice('pooled')}
+              >
+                Pooled cells
+              </button>
+              <button
+                type="button"
+                className={mode === 'replicates' ? 'active' : ''}
+                title="Same boxes, plus one large dot per replicate at its mean (SuperPlot)"
+                onClick={() => setModeChoice('replicates')}
+              >
+                Replicate means
+              </button>
+            </div>
+          </div>
           <label className="check-row">
             <input type="checkbox" checked={showOutliers} onChange={(e) => setShowOutliers(e.target.checked)} />
             Outliers
           </label>
           <label className="check-row">
             <input type="checkbox" checked={showN} onChange={(e) => setShowN(e.target.checked)} />
-            Cell counts (n)
+            Counts (n)
           </label>
           <span className="muted" style={{ fontSize: 11, marginLeft: 'auto' }}>
             Double-click a title or condition name to edit it
@@ -304,29 +383,188 @@ export const ComparisonModal: React.FC<ComparisonModalProps> = ({
         <div className="comparison-conditions">
           {conditions.length === 0 ? (
             <span className="muted">
-              Add a slice or a stack from the box-plot panel ("Add slice" / "Add stack").
+              Add a slice or a stack from the box-plot panel ("+ This slice" / "+ stack").
             </span>
           ) : (
-            conditions.map((c) => (
-              <span key={c.uid} className="comparison-chip">
-                <span className="pill">{c.kind === 'stack' ? `Stack · ${c.slices.length}` : 'Slice'}</span>
-                <span>{c.label}</span>
+            conditions.map((c) => {
+              const grouped = c.members.length > 1;
+              const hasMultiSliceStack = c.members.some(
+                (m) => m.kind === 'stack' && m.slices.length > 1,
+              );
+              const nSlices = new Set(
+                c.members.flatMap((m) => m.slices.map((x, i) => x.id ?? `${m.label}#${i}`)),
+              ).size;
+              return (
+                <div
+                  key={c.uid}
+                  className={`comparison-cond${dropUid === c.uid ? ' drop-target' : ''}${
+                    selected.has(c.uid) ? ' selected' : ''
+                  }`}
+                  draggable
+                  title="Drag onto another condition to group them"
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('text/plain', c.uid);
+                    e.dataTransfer.effectAllowed = 'move';
+                    setDragUid(c.uid);
+                  }}
+                  onDragEnd={() => {
+                    setDragUid(null);
+                    setDropUid(null);
+                  }}
+                  onDragOver={(e) => {
+                    if (!dragUid || dragUid === c.uid) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (dropUid !== c.uid) setDropUid(c.uid);
+                  }}
+                  onDragLeave={() => setDropUid((u) => (u === c.uid ? null : u))}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const src = dragUid ?? e.dataTransfer.getData('text/plain');
+                    setDragUid(null);
+                    setDropUid(null);
+                    if (src && src !== c.uid) onGroupConditions([c.uid, src]);
+                  }}
+                >
+                  <div className="comparison-cond-head">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${c.label} for grouping`}
+                      title="Select to group"
+                      checked={selected.has(c.uid)}
+                      onChange={(e) =>
+                        setSelected((prev) => {
+                          const next = new Set(prev);
+                          if (e.target.checked) next.add(c.uid);
+                          else next.delete(c.uid);
+                          return next;
+                        })
+                      }
+                    />
+                    <span className="pill">
+                      {grouped
+                        ? `Group · ${c.members.length}`
+                        : c.members[0]!.kind === 'stack'
+                          ? `Stack · ${nSlices}`
+                          : 'Slice'}
+                    </span>
+                    <span className="comparison-cond-name">{c.label}</span>
+                    {grouped && (
+                      <button
+                        type="button"
+                        className="small"
+                        title="Split this group back into one column per member"
+                        onClick={() => onUngroupCondition(c.uid)}
+                      >
+                        Ungroup
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="small"
+                      aria-label={`Remove ${c.label} from the graph`}
+                      title="Remove from the graph"
+                      onClick={() => onRemoveCondition(c.uid)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                  {grouped && (
+                    <ul className="comparison-members">
+                      {c.members.map((m, mi) => (
+                        <li key={`${m.kind}-${m.label}-${mi}`}>
+                          {!c.replicatePerSlice && (
+                            <span className="replicate-dot" style={{ background: replicateColor(mi) }} />
+                          )}
+                          <span>{m.label}</span>
+                          {m.kind === 'stack' && (
+                            <span className="muted">
+                              {m.slices.length} {m.slices.length === 1 ? 'slice' : 'slices'}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            className="small"
+                            aria-label={`Remove ${m.label} from ${c.label}`}
+                            title="Remove from this group"
+                            onClick={() => onRemoveMember(c.uid, mi)}
+                          >
+                            ×
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {hasMultiSliceStack && (
+                    <label
+                      className="check-row comparison-cond-option"
+                      title="Off: each stack is one replicate (its slices pooled). On: each slice is its own replicate."
+                    >
+                      <input
+                        type="checkbox"
+                        checked={c.replicatePerSlice}
+                        onChange={(e) => onSetReplicatePerSlice(c.uid, e.target.checked)}
+                      />
+                      Each slice is a replicate
+                    </label>
+                  )}
+                </div>
+              );
+            })
+          )}
+          {conditions.length > 0 && (
+            <div className="comparison-cond-actions">
+              {groupDraft === null ? (
                 <button
                   type="button"
                   className="small"
-                  aria-label={`Remove ${c.label} from the graph`}
-                  title="Remove from the graph"
-                  onClick={() => onRemoveCondition(c.uid)}
+                  disabled={selected.size < 2}
+                  title={
+                    selected.size < 2
+                      ? 'Tick two or more conditions to group them (or drag one onto another)'
+                      : 'Merge the ticked conditions into one column'
+                  }
+                  onClick={() => setGroupDraft('')}
                 >
-                  ×
+                  Group as…
                 </button>
-              </span>
-            ))
-          )}
-          {conditions.length > 0 && (
-            <button type="button" className="small" onClick={onClearConditions} style={{ marginLeft: 'auto' }}>
-              <IconTrash size={12} /> Clear all
-            </button>
+              ) : (
+                <form
+                  className="comparison-group-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const order = conditions.map((c) => c.uid).filter((u) => selected.has(u));
+                    onGroupConditions(order, groupDraft.trim() || undefined);
+                    setGroupDraft(null);
+                    setSelected(new Set());
+                  }}
+                >
+                  <input
+                    autoFocus
+                    aria-label="Group name"
+                    placeholder="Group name"
+                    value={groupDraft}
+                    onChange={(e) => setGroupDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setGroupDraft(null);
+                      }
+                    }}
+                  />
+                  <button type="submit" className="small primary">
+                    Group
+                  </button>
+                  <button type="button" className="small" onClick={() => setGroupDraft(null)}>
+                    Cancel
+                  </button>
+                </form>
+              )}
+              <button type="button" className="small" onClick={onClearConditions}>
+                <IconTrash size={12} /> Clear all
+              </button>
+            </div>
           )}
         </div>
 

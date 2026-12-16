@@ -378,6 +378,12 @@ export const BoxPlot: React.FC<BoxPlotProps> = ({
           ) : (
             <div className="ttest-empty muted">Needs both Foreground and Background cells.</div>
           )}
+          <p
+            className="effect-note muted"
+            title="Every map cell counts here. Cells of one map are not independent replicates, so use one value per sample (or Replicate means in the comparison graph) to compare conditions."
+          >
+            Cell-level, one map: cells are not independent replicates.
+          </p>
 
         </div>
       </div>

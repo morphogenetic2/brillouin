@@ -17,8 +17,12 @@ import { discoverAcquisitions, type DiscoveredAcquisition, type InputFileItem } 
 import { parseSession, serializeSession } from './core/session';
 import {
   addComparisonEntry,
+  groupComparisonEntries,
   MAX_COMPARISON_CONDITIONS,
+  removeComparisonMember,
+  ungroupComparisonEntry,
   type ComparisonEntry,
+  type ComparisonMember,
 } from './core/comparison';
 import {
   EMPTY_DISPLAY_NAMES,
@@ -89,6 +93,7 @@ import { ToolsPanel } from './components/ToolsPanel';
 import { Voxel3DModal } from './components/Voxel3DModal';
 import {
   ComparisonModal,
+  type ComparisonMemberView,
   type ComparisonConditionInput,
   type ComparisonGraphText,
 } from './components/ComparisonModal';
@@ -453,15 +458,17 @@ export const App: React.FC = () => {
   );
 
   const pushComparisonEntry = useCallback(
-    (entry: Omit<ComparisonEntry, 'uid'>, name: string) => {
+    (member: ComparisonMember, name: string) => {
       const uid = `cmp-${++comparisonUidRef.current}`;
-      const { entries, result } = addComparisonEntry(comparisonEntries, { ...entry, uid });
+      const { entries, result } = addComparisonEntry(comparisonEntries, uid, member);
       if (result === 'duplicate') {
         showToast(`${name} is already in the graph`);
         return;
       }
       if (result === 'full') {
-        showToast(`The comparison graph holds up to ${MAX_COMPARISON_CONDITIONS} conditions`);
+        showToast(
+          `The comparison graph holds up to ${MAX_COMPARISON_CONDITIONS} columns: group datasets to add more`,
+        );
         return;
       }
       setComparisonEntries(entries);
@@ -495,21 +502,41 @@ export const App: React.FC = () => {
     const byId = new Map(slices.map((s) => [s.id, s] as const));
     const out: ComparisonConditionInput[] = [];
     for (const e of comparisonEntries) {
-      const members = e.sliceIds
-        .map((id) => byId.get(id))
-        .filter((s): s is SliceRecord => s !== undefined);
+      const members: ComparisonMemberView[] = [];
+      for (const m of e.members) {
+        const found = m.sliceIds
+          .map((id) => byId.get(id))
+          .filter((s): s is SliceRecord => s !== undefined);
+        if (found.length === 0) continue;
+        const st = m.kind === 'stack' ? stacks.find((x) => x.key === m.sourceKey) : undefined;
+        const label =
+          m.kind === 'stack'
+            ? (displayNames.stacks[m.sourceKey] ?? st?.label ?? 'Stack')
+            : sliceDisplayName(m.sourceKey, displayNames);
+        members.push({
+          kind: m.kind,
+          label,
+          slices: found.map((x) => ({
+            id: x.id,
+            label: sliceDisplayName(x.id, displayNames),
+            maps: x.maps,
+            regions: x.regions,
+          })),
+        });
+      }
       if (members.length === 0) continue;
-      const st = e.kind === 'stack' ? stacks.find((x) => x.key === e.sourceKey) : undefined;
       const defaultLabel =
-        e.kind === 'stack'
-          ? (displayNames.stacks[e.sourceKey] ?? st?.label ?? 'Stack')
-          : sliceDisplayName(e.sourceKey, displayNames);
+        members.length === 1
+          ? members[0]!.label
+          : members.length === 2
+            ? `${members[0]!.label} + ${members[1]!.label}`
+            : `${members[0]!.label} + ${members.length - 1} more`;
       out.push({
         uid: e.uid,
-        kind: e.kind,
         label: e.labelOverride ?? defaultLabel,
         defaultLabel,
-        slices: members.map((m) => ({ maps: m.maps, regions: m.regions })),
+        replicatePerSlice: e.replicatePerSlice ?? false,
+        members,
       });
     }
     return out;
@@ -3573,6 +3600,35 @@ export const App: React.FC = () => {
           }
           onRemoveCondition={(uid) =>
             setComparisonEntries((prev) => prev.filter((e) => e.uid !== uid))
+          }
+          onGroupConditions={(uids, label) =>
+            setComparisonEntries((prev) => groupComparisonEntries(prev, uids, label))
+          }
+          onUngroupCondition={(uid) => {
+            const r = ungroupComparisonEntry(
+              comparisonEntries,
+              uid,
+              () => `cmp-${++comparisonUidRef.current}`,
+            );
+            if (r.result === 'full') {
+              showToast(
+                `Ungrouping would need more than ${MAX_COMPARISON_CONDITIONS} columns: remove a column first`,
+              );
+              return;
+            }
+            setComparisonEntries(r.entries);
+          }}
+          onRemoveMember={(uid, index) =>
+            setComparisonEntries((prev) => removeComparisonMember(prev, uid, index))
+          }
+          onSetReplicatePerSlice={(uid, perSlice) =>
+            setComparisonEntries((prev) =>
+              prev.map((e) => {
+                if (e.uid !== uid) return e;
+                const { replicatePerSlice: _old, ...rest } = e;
+                return perSlice ? { ...rest, replicatePerSlice: true } : rest;
+              }),
+            )
           }
           onClearConditions={() => setComparisonEntries([])}
           onClose={() => setShowComparison(false)}

@@ -1,6 +1,5 @@
-import React from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
-  BoxPlotStats,
   GridGeometry,
   ParameterKey,
   SliceBoxPlots,
@@ -15,6 +14,41 @@ const PARAM_ROWS: readonly { key: ParameterKey; label: string; digits: number }[
   { key: 'fwhm', label: 'FWHM (GHz)', digits: 4 },
   { key: 'amplitude', label: 'Amplitude', digits: 2 },
 ];
+
+/** Table : plot width split of the Stats tab, kept between visits. */
+const STATS_SPLIT_KEY = 'bma_stats_split';
+const STATS_SPLIT_DEFAULT = 0.42;
+/** Narrowest table / plot before the two are stacked instead of side by side. */
+const STATS_TABLE_MIN = 320;
+const STATS_PLOT_MIN = 420;
+const STATS_SPLITTER_W = 12;
+
+function readStatsSplit(): number {
+  try {
+    const v = Number(localStorage.getItem(STATS_SPLIT_KEY));
+    if (Number.isFinite(v) && v >= 0.15 && v <= 0.85) return v;
+  } catch {
+    // ignore storage errors on restricted file:// origins
+  }
+  return STATS_SPLIT_DEFAULT;
+}
+
+function saveStatsSplit(v: number): void {
+  try {
+    localStorage.setItem(STATS_SPLIT_KEY, String(v));
+  } catch {
+    // ignore
+  }
+}
+
+/** Keeps both sides at least their minimum width for a container of width `w`. */
+function clampStatsSplit(ratio: number, w: number): number {
+  const usable = Math.max(1, w - STATS_SPLITTER_W);
+  const lo = Math.max(0.15, STATS_TABLE_MIN / usable);
+  const hi = Math.min(0.85, 1 - STATS_PLOT_MIN / usable);
+  if (lo > hi) return STATS_SPLIT_DEFAULT;
+  return Math.max(lo, Math.min(hi, ratio));
+}
 
 export interface StatsTabContentProps {
   hasSelectedSlice: boolean;
@@ -63,14 +97,76 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
     return `${meanStr} ± ${sdStr}`;
   };
 
-  const fmtMedianIqr = (box: BoxPlotStats | null, digits: number) => {
-    if (!box || box.n === 0 || !Number.isFinite(box.median)) return '—';
-    return `${box.median.toFixed(digits)} [${box.q1.toFixed(digits)}–${box.q3.toFixed(digits)}]`;
-  };
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  const [split, setSplit] = useState(readStatsSplit);
+  const [dragging, setDragging] = useState(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    const el = gridRef.current;
+    if (!el) return;
+    setWidth(el.clientWidth);
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w !== undefined) setWidth(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => () => dragCleanupRef.current?.(), []);
+
+  // Too narrow for both side by side: stack them, so the table never runs under the plot
+  const stacked = width > 0 && width < STATS_TABLE_MIN + STATS_PLOT_MIN + STATS_SPLITTER_W;
+  const ratio = clampStatsSplit(split, width || 1200);
+
+  const handleSplitterDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const el = gridRef.current;
+    if (!el) return;
+    e.preventDefault();
+    dragCleanupRef.current?.();
+    setDragging(true);
+    const rect = el.getBoundingClientRect();
+    const ratioAt = (x: number) =>
+      clampStatsSplit((x - rect.left - STATS_SPLITTER_W / 2) / (rect.width - STATS_SPLITTER_W), rect.width);
+    const onMove = (ev: PointerEvent) => setSplit(ratioAt(ev.clientX));
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      dragCleanupRef.current = null;
+    };
+    const onUp = (ev: PointerEvent) => {
+      const final = ratioAt(ev.clientX);
+      setSplit(final);
+      saveStatsSplit(final);
+      setDragging(false);
+      cleanup();
+    };
+    const onCancel = () => {
+      setDragging(false);
+      cleanup();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    dragCleanupRef.current = cleanup;
+  }, []);
 
   return (
-    <div className="results-top-grid">
-      <div className="panel" style={{ background: 'var(--bg-card)' }}>
+    <div
+      ref={gridRef}
+      className={`results-top-grid${stacked ? ' stacked' : ''}`}
+      style={
+        stacked
+          ? undefined
+          : {
+              gridTemplateColumns: `minmax(0, ${ratio}fr) ${STATS_SPLITTER_W}px minmax(0, ${1 - ratio}fr)`,
+            }
+      }
+    >
+      <div className="panel stats-table-panel" style={{ background: 'var(--bg-card)' }}>
         <div className="panel-title">
           <span>Slice Statistics</span>
           {isComputing && <span className="muted">Analysing…</span>}
@@ -98,9 +194,6 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
               <tr>
                 <th>Region</th>
                 <th>Parameter</th>
-                <th title="Median and interquartile range (25th–75th percentile): robust to edge cells and odd fits">
-                  Median [Q1–Q3]
-                </th>
                 <th>Mean ± SD</th>
                 <th>N</th>
                 <th title="Non-finite (NaN/∞) values inside this region">NaN</th>
@@ -110,7 +203,6 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
               {(['foreground', 'background'] as const).map((reg) =>
                 PARAM_ROWS.map((p) => {
                   const row = stats?.[reg]?.[p.key] ?? null;
-                  const box = boxPlots?.[p.key]?.[reg] ?? null;
                   const regColor = reg === 'foreground' ? 'var(--fg-color)' : 'var(--bg-color)';
                   return (
                     <tr key={`${reg}-${p.key}`}>
@@ -124,9 +216,6 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
                         {reg}
                       </td>
                       <td>{p.label}</td>
-                      <td className="mono" style={{ whiteSpace: 'nowrap' }}>
-                        {fmtMedianIqr(box, p.digits)}
-                      </td>
                       <td className="mono muted" style={{ whiteSpace: 'nowrap' }}>
                         {fmtMeanSd(row?.mean, row?.sd, row?.n, p.digits)}
                       </td>
@@ -140,6 +229,23 @@ export const StatsTabContent: React.FC<StatsTabContentProps> = ({
           </table>
         )}
       </div>
+
+      {!stacked && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize statistics table and box plot"
+          title="Drag to resize (double-click to reset)"
+          className={`stats-splitter${dragging ? ' dragging' : ''}`}
+          onPointerDown={handleSplitterDown}
+          onDoubleClick={() => {
+            setSplit(STATS_SPLIT_DEFAULT);
+            saveStatsSplit(STATS_SPLIT_DEFAULT);
+          }}
+        >
+          <div className="stats-splitter-bar" />
+        </div>
+      )}
 
       <BoxPlot
         boxPlots={boxPlots}

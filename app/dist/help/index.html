@@ -661,21 +661,22 @@
   <p class="kicker">The <span class="ui">Stats</span> tab describes the selected slice; the panel below the workspace describes its whole stack.</p>
 
   <figure>
-    <img src="img/stats-tab.webp" alt="Slice statistics table and box plot" width="1457" height="473" />
-    <figcaption>Per-region table (left) and box plot with the Foreground-vs-Background summary (right).</figcaption>
+    <img src="img/stats-tab.webp" alt="Slice statistics table and box plot" width="1467" height="462" />
+    <figcaption>Per-region table (left) and box plot with the Foreground-vs-Background summary (right). Drag the bar between them to give either more room.</figcaption>
   </figure>
+
+  <p>Drag the thin bar between the table and the box plot to change how wide each one is; double-click it to go back to the default. The app remembers your choice. On a narrow window the box plot moves under the table instead.</p>
 
   <h3>Slice statistics table</h3>
   <ul>
-    <li><strong>Median [Q1–Q3]</strong>: the middle value and the range of the middle half of the cells. This is the main number: it isn't thrown off by a few bad edge cells or odd fits.</li>
-    <li><strong>Mean ± SD</strong>: shown for reference.</li>
+    <li><strong>Mean ± SD</strong> of every parameter in each region. The median and quartiles are in the box plot next to it.</li>
     <li><strong>N</strong>: number of cells used. <strong>NaN</strong>: cells in the region whose fit failed (left out).</li>
   </ul>
 
   <h3>Box plot and Foreground vs Background</h3>
   <div class="side">
     <figure>
-      <img src="img/boxplot-panel.webp" alt="Box plot panel" width="777" height="473" />
+      <img src="img/boxplot-panel.webp" alt="Box plot panel" width="842" height="462" />
       <figcaption>Pick the parameter in the drop-down at the top.</figcaption>
     </figure>
     <div>
@@ -684,6 +685,7 @@
         <li><strong>Δ median</strong> = Foreground median − Background median. Because the Background is the medium measured in the same scan, this cancels day-to-day drift (temperature, laser).</li>
         <li><strong>P(FG &gt; BG)</strong> = in what share of (Foreground cell, Background cell) pairs the Foreground is higher. 50% means the regions overlap completely; 100% (or 0%) means they don't overlap at all.</li>
       </ul>
+      <p>Both numbers describe the cells of this one map. Cells of a map are not independent replicates, as the note under them says.</p>
       <p>The <span class="ui">+ This slice</span>, <span class="ui">+ [stack]</span> and <span class="ui">Open comparison graph</span> buttons feed the <a href="#comparison">comparison graph</a>.</p>
     </div>
   </div>
@@ -697,44 +699,64 @@
 
   <div class="callout warn">
     <span class="ci">⚠️</span>
-    <div><p><strong>Comparing conditions.</strong> Cells in one map are not independent samples, so don't run a t-test on cells. Take one value per spheroid (for example its median Δ from <code>results.csv</code>) and do your statistics on those, with <em>n</em> = number of spheroids.</p></div>
+    <div><p><strong>Comparing conditions.</strong> Cells in one map are not independent samples, so don't run a t-test on cells. Take one value per spheroid (for example its median Δ from <code>results.csv</code>, or the <a href="#comparison">replicate means</a> of the comparison graph) and do your statistics on those, with <em>n</em> = number of spheroids.</p></div>
   </div>
 </section>
 
 <!-- ============ COMPARISON ============ -->
 <section id="comparison">
   <h2><span class="num">12</span> Comparison graph</h2>
-  <p class="kicker">Put up to four slices or stacks side by side in one publication-ready box plot.</p>
+  <p class="kicker">Put up to four conditions side by side in one publication-ready box plot. A condition can be one slice, one stack, or a group of several.</p>
 
   <figure>
-    <img src="img/comparison-light.webp" alt="The comparison graph window" width="1470" height="1218" />
-    <figcaption>Three conditions: one slice and two whole stacks (renamed Treated 1, Treated and Control). Each shows a Foreground and a Background box.</figcaption>
+    <img src="img/comparison-light.webp" alt="The comparison graph window with a grouped condition and replicate means" width="1470" height="1302" />
+    <figcaption>Two conditions. "Treated" is a group of two slices; "Control" is a stack whose slices each count as a replicate. Large dots are the replicate means.</figcaption>
   </figure>
 
   <h3>Building the graph</h3>
   <ol>
     <li>In the <span class="ui">Stats</span> tab, click <span class="ui">+ This slice</span> or <span class="ui">+ [stack name]</span>. A message confirms <em>"… added to the graph"</em>. You can also right-click a slice or stack header and choose <em>Add … to comparison graph</em>.</li>
-    <li>Repeat for up to four conditions. A <strong>stack</strong> pools the cells of all its slices into one box.</li>
+    <li>Each dataset you add becomes its own column, up to four. A <strong>stack</strong> pools the cells of all its slices into one box.</li>
     <li>Click <span class="ui">Open comparison graph</span> (top-right of the box-plot panel).</li>
   </ol>
+
+  <h3>Grouping datasets into one condition</h3>
+  <p>Often one condition has several samples: three spheroids treated the same way, say. Put them in one column so the graph shows the condition, not each sample:</p>
+  <ul>
+    <li><strong>Tick</strong> the datasets in the list under the graph and click <span class="ui">Group as…</span>, type a name, and press <span class="ui">Group</span>. Or simply <strong>drag</strong> one dataset onto another.</li>
+    <li>A group is one column however many members it has, so you can compare four conditions with many samples each.</li>
+    <li>Rename a group by double-clicking its name on the graph. Remove one member with its <span class="ui">×</span>, or click <span class="ui">Ungroup</span> to split it back into separate columns.</li>
+  </ul>
+
+  <h3>Pooled cells or replicate means</h3>
+  <p>The box always uses every cell of every member. The <span class="ui">Show</span> switch decides what is drawn on top:</p>
+  <div class="cards">
+    <div class="card"><h4>Pooled cells</h4><p>Just the boxes. Fine for showing one sample, but thousands of cells from three spheroids are still three samples.</p></div>
+    <div class="card"><h4>Replicate means</h4><p>The same boxes, plus one large dot per replicate at its mean, coloured by replicate (a <em>SuperPlot</em>, Lord et al., J Cell Biol 2020). This is the default as soon as a group has two or more members.</p></div>
+  </div>
+  <ul>
+    <li><strong>What counts as a replicate:</strong> by default each member of a group is one replicate; a stack's slices are pooled into it. Tick <span class="ui">Each slice is a replicate</span> on a condition to make every slice its own replicate instead.</li>
+    <li>The dots are worked out separately for Foreground and Background.</li>
+    <li>Under each box, <em>n</em> gives both counts, for example <strong>n = 3 samples (4,812 cells)</strong>. Use the number of samples, not cells, for your statistics. Untick <span class="ui">Counts (n)</span> to hide them.</li>
+  </ul>
 
   <h3>What is drawn</h3>
   <ul>
     <li>If a condition has both regions (it is segmented): <span class="chip fg"><i></i>Foreground</span> and <span class="chip bg"><i></i>Background</span>. Excluded cells are never counted.</li>
     <li>If it has no Foreground (not segmented yet): only Background. If it has only Foreground: only Foreground.</li>
-    <li><em>n</em> under each box is the number of cells. Untick <span class="ui">Outliers</span> or <span class="ui">Cell counts (n)</span> for a cleaner figure.</li>
+    <li>Untick <span class="ui">Outliers</span> for a cleaner figure.</li>
   </ul>
 
   <h3>Editing and exporting</h3>
   <div class="side">
     <figure>
       <img src="img/comparison-dark-graph.webp" alt="The comparison graph in dark theme" width="1419" height="900" />
-      <figcaption>Dark theme, for slides with a dark background.</figcaption>
+      <figcaption>Dark theme, for slides with a dark background. The colour legend on the right names every replicate.</figcaption>
     </figure>
     <div>
       <ul>
         <li><strong>Double-click</strong> any axis title, condition name or legend entry to rename it on the graph. Press <kbd>Enter</kbd> to keep it, <kbd>Esc</kbd> to cancel. An empty name restores the default.</li>
-        <li>Choose <span class="ui">Light</span> or <span class="ui">Dark</span>, then a format: <strong>PNG</strong>, <strong>SVG</strong> (editable in Illustrator or Inkscape), <strong>BMP</strong> or <strong>TIFF</strong>. Images are exported at twice the screen size.</li>
+        <li>Choose <span class="ui">Light</span> or <span class="ui">Dark</span>, then a format: <strong>PNG</strong>, <strong>SVG</strong> (editable in Illustrator or Inkscape), <strong>BMP</strong> or <strong>TIFF</strong>. Images are exported at twice the screen size, with the replicate dots and their legend when they are shown.</li>
         <li>Remove a condition with its <span class="ui">×</span>, or <span class="ui">Clear all</span>.</li>
       </ul>
       <p>The graph is rebuilt from the current data each time you open it, so later edits to a mask or a name show up automatically.</p>
@@ -929,6 +951,7 @@
           <tr><td>Right-click a slice / stack</td><td>Rename, compare, review, remove</td></tr>
           <tr><td><kbd>Ctrl</kbd> / <kbd>Shift</kbd> + click</td><td>Select several slices</td></tr>
           <tr><td>Double-click a graph label</td><td>Rename it (comparison graph)</td></tr>
+          <tr><td>Drag a condition onto another</td><td>Group them into one column (comparison graph)</td></tr>
           <tr><td>Hover a dropdown or number</td><td>Scroll the wheel to step through values</td></tr>
         </tbody>
       </table>

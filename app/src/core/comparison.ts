@@ -1,45 +1,133 @@
 /**
- * Comparison box-plot graph: up to four conditions (a slice or a whole stack each), every one
- * shown as a Foreground and a Background box (only the regions it has cells in; Excluded cells
- * never count).
+ * Comparison box-plot graph: up to four columns ("conditions"), each shown as a Foreground and a
+ * Background box (only the regions it has cells in; Excluded cells never count).
+ *
+ * A condition holds one or more member datasets (a slice or a whole stack each). Following the
+ * SuperPlots approach (Lord et al., J Cell Biol 2020) the box is drawn from every cell of every
+ * member, while each biological replicate (by default one member; optionally one slice) can be
+ * overlaid as a single large dot at its mean.
  *
  * Quartiles cannot be pooled, so boxes are recomputed from the raw finite cell values
- * (`maps[param]` against `regions`); a stack entry pools the values of all its slices.
+ * (`maps[param]` against `regions`); a stack pools the values of all its slices.
  */
 import { escapeXml, type SpectrumExportTheme } from './imageEncoders';
 import { generateNiceTicks } from './spectrum';
 import { computeBoxPlotStats } from './statistics';
 import { RegionCode, type BoxPlotStats, type ParameterKey } from './types';
 
+/** Columns on the graph; a group counts as one column however many members it has. */
 export const MAX_COMPARISON_CONDITIONS = 4;
 
 export type ComparisonRegion = 'fg' | 'bg';
 export const COMPARISON_REGIONS: readonly ComparisonRegion[] = ['fg', 'bg'];
 
-export interface ComparisonEntry {
-  /** Unique id of this entry inside the comparison set. */
-  uid: string;
+/** One dataset added to the graph. */
+export interface ComparisonMember {
   kind: 'slice' | 'stack';
   /** Slice id or stack key: used to reject adding the same dataset twice. */
   sourceKey: string;
   sliceIds: string[];
+}
+
+/** One column of the graph: a single dataset, or a group of several. */
+export interface ComparisonEntry {
+  /** Unique id of this column inside the comparison set. */
+  uid: string;
+  members: ComparisonMember[];
   /** Label typed in the comparison graph; absent = follow the dataset's display name. */
   labelOverride?: string;
+  /** Each slice is its own replicate, instead of one replicate per member (stacks pooled). */
+  replicatePerSlice?: boolean;
 }
 
 export type AddComparisonResult = 'added' | 'duplicate' | 'full';
 
+const sameMember = (a: ComparisonMember, b: ComparisonMember) =>
+  a.kind === b.kind && a.sourceKey === b.sourceKey;
+
+/** Adds one dataset as a new column. */
 export function addComparisonEntry(
   entries: readonly ComparisonEntry[],
-  entry: ComparisonEntry,
+  uid: string,
+  member: ComparisonMember,
 ): { entries: ComparisonEntry[]; result: AddComparisonResult } {
-  if (entries.some((e) => e.kind === entry.kind && e.sourceKey === entry.sourceKey)) {
+  if (entries.some((e) => e.members.some((m) => sameMember(m, member)))) {
     return { entries: [...entries], result: 'duplicate' };
   }
   if (entries.length >= MAX_COMPARISON_CONDITIONS) {
     return { entries: [...entries], result: 'full' };
   }
-  return { entries: [...entries, entry], result: 'added' };
+  return { entries: [...entries, { uid, members: [member] }], result: 'added' };
+}
+
+/**
+ * Merges the given columns into one group, placed where the first of them was (in `uids`
+ * order, so a drag of A onto B puts A's members after B's). Returns the input unchanged when
+ * fewer than two of the uids exist.
+ */
+export function groupComparisonEntries(
+  entries: readonly ComparisonEntry[],
+  uids: readonly string[],
+  label?: string,
+): ComparisonEntry[] {
+  const picked = uids
+    .map((u) => entries.find((e) => e.uid === u))
+    .filter((e): e is ComparisonEntry => e !== undefined)
+    .filter((e, i, arr) => arr.indexOf(e) === i);
+  if (picked.length < 2) return [...entries];
+  const target = picked[0]!;
+  const members: ComparisonMember[] = [];
+  for (const e of picked) {
+    for (const m of e.members) if (!members.some((x) => sameMember(x, m))) members.push(m);
+  }
+  const name = label?.replace(/\s+/g, ' ').trim();
+  const group: ComparisonEntry = { uid: target.uid, members };
+  if (name) group.labelOverride = name;
+  else if (target.members.length > 1 && target.labelOverride) group.labelOverride = target.labelOverride;
+  if (picked.some((e) => e.replicatePerSlice)) group.replicatePerSlice = true;
+  const drop = new Set(picked.slice(1).map((e) => e.uid));
+  return entries.filter((e) => !drop.has(e.uid)).map((e) => (e.uid === target.uid ? group : e));
+}
+
+/**
+ * Splits a group back into one column per member, in place. Refused ('full') when that would
+ * take the graph over the column limit.
+ */
+export function ungroupComparisonEntry(
+  entries: readonly ComparisonEntry[],
+  uid: string,
+  newUid: () => string,
+): { entries: ComparisonEntry[]; result: 'ok' | 'full' } {
+  const idx = entries.findIndex((e) => e.uid === uid);
+  const g = entries[idx];
+  if (!g || g.members.length < 2) return { entries: [...entries], result: 'ok' };
+  if (entries.length - 1 + g.members.length > MAX_COMPARISON_CONDITIONS) {
+    return { entries: [...entries], result: 'full' };
+  }
+  const split = g.members.map((m, i) => ({ uid: i === 0 ? g.uid : newUid(), members: [m] }));
+  return { entries: [...entries.slice(0, idx), ...split, ...entries.slice(idx + 1)], result: 'ok' };
+}
+
+/** Removes one member of a column; the column goes when its last member does. */
+export function removeComparisonMember(
+  entries: readonly ComparisonEntry[],
+  uid: string,
+  memberIndex: number,
+): ComparisonEntry[] {
+  const out: ComparisonEntry[] = [];
+  for (const e of entries) {
+    if (e.uid !== uid) {
+      out.push(e);
+      continue;
+    }
+    const members = e.members.filter((_, i) => i !== memberIndex);
+    if (members.length === 0) continue;
+    const next: ComparisonEntry = { ...e, members };
+    // A single dataset follows its own name again
+    if (members.length === 1) delete next.labelOverride;
+    out.push(next);
+  }
+  return out;
 }
 
 export interface RegionValues {
@@ -66,6 +154,10 @@ export function collectRegionValues(
 }
 
 export interface ComparisonSliceInput {
+  /** Slice id: a slice that appears twice in one condition is pooled once. */
+  id?: string;
+  /** Slice display name (labels the replicate when each slice is its own replicate). */
+  label?: string;
   maps: Record<ParameterKey, Float64Array>;
   regions: Uint8Array | null;
 }
@@ -76,11 +168,110 @@ export function poolComparisonValues(
   param: ParameterKey,
 ): RegionValues {
   const out: RegionValues = { fg: [], bg: [] };
+  const seen = new Set<string>();
   for (const s of slices) {
     if (!s.regions) continue;
+    if (s.id !== undefined) {
+      if (seen.has(s.id)) continue;
+      seen.add(s.id);
+    }
     collectRegionValues(s.maps[param], s.regions, out);
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Replicates (SuperPlots)
+// ---------------------------------------------------------------------------------------------
+
+export interface ComparisonMemberInput {
+  label: string;
+  slices: readonly ComparisonSliceInput[];
+}
+
+export interface ComparisonReplicate {
+  label: string;
+  slices: readonly ComparisonSliceInput[];
+}
+
+/**
+ * The independent units of a condition: one per member (a stack's slices pooled), or with
+ * `perSlice` one per slice. Slices listed twice count once.
+ */
+export function buildReplicates(
+  members: readonly ComparisonMemberInput[],
+  perSlice: boolean,
+): ComparisonReplicate[] {
+  if (!perSlice) return members.map((m) => ({ label: m.label, slices: m.slices }));
+  const out: ComparisonReplicate[] = [];
+  const seen = new Set<string>();
+  for (const m of members) {
+    m.slices.forEach((s, i) => {
+      if (s.id !== undefined) {
+        if (seen.has(s.id)) return;
+        seen.add(s.id);
+      }
+      const label = s.label ?? (m.slices.length > 1 ? `${m.label} ${i + 1}` : m.label);
+      out.push({ label, slices: [s] });
+    });
+  }
+  return out;
+}
+
+export interface ReplicateSummary {
+  label: string;
+  /** Mean of the replicate's finite cell values per region (NaN when it has none). */
+  mean: Record<ComparisonRegion, number>;
+  /** Cells behind each mean. */
+  n: Record<ComparisonRegion, number>;
+}
+
+function meanOf(values: readonly number[]): number {
+  if (values.length === 0) return Number.NaN;
+  let sum = 0;
+  for (const v of values) sum += v;
+  return sum / values.length;
+}
+
+export function summarizeReplicates(
+  replicates: readonly ComparisonReplicate[],
+  param: ParameterKey,
+): ReplicateSummary[] {
+  return replicates.map((r) => {
+    const pool = poolComparisonValues(r.slices, param);
+    return {
+      label: r.label,
+      mean: { fg: meanOf(pool.fg), bg: meanOf(pool.bg) },
+      n: { fg: pool.fg.length, bg: pool.bg.length },
+    };
+  });
+}
+
+export interface ComparisonCount {
+  /** Replicates with at least one cell in the region. */
+  samples: number;
+  /** Cells in the region over all replicates. */
+  cells: number;
+}
+
+export function replicateCounts(
+  summaries: readonly ReplicateSummary[],
+  region: ComparisonRegion,
+): ComparisonCount {
+  let samples = 0;
+  let cells = 0;
+  for (const s of summaries) {
+    if (s.n[region] > 0) samples++;
+    cells += s.n[region];
+  }
+  return { samples, cells };
+}
+
+/** "n = 3 samples (4,812 cells)". */
+export function formatComparisonCount(c: ComparisonCount): string {
+  return `n = ${c.samples} ${c.samples === 1 ? 'sample' : 'samples'} (${c.cells.toLocaleString('en-US')} ${
+    c.cells === 1 ? 'cell' : 'cells'
+  })`;
 }
 
 /**
@@ -110,6 +301,10 @@ export function computeComparisonBoxes(pool: RegionValues): Record<ComparisonReg
 export interface ComparisonConditionData {
   label: string;
   boxes: Record<ComparisonRegion, BoxPlotStats>;
+  /** Replicate and cell counts per region; without them the label is the cell count only. */
+  counts?: Record<ComparisonRegion, ComparisonCount>;
+  /** Replicate means, drawn as dots when `showReplicates` is on. */
+  replicates?: readonly ReplicateSummary[];
 }
 
 export interface ComparisonSvgOptions {
@@ -122,6 +317,8 @@ export interface ComparisonSvgOptions {
   height?: number;
   showOutliers?: boolean;
   showN?: boolean;
+  /** Overlays each replicate's mean as a large dot, with a colour legend on the right. */
+  showReplicates?: boolean;
   /** Adds data-label-key attributes on editable text (on-screen graph only). */
   interactive?: boolean;
 }
@@ -147,6 +344,29 @@ export function comparisonPalette(theme: SpectrumExportTheme) {
         muted: '#94a3b8',
         regions: { fg: '#22c55e', bg: '#3b82f6' } as Record<ComparisonRegion, string>,
       };
+}
+
+/** Replicate dot colours: kept clear of the green / blue region colours, readable on both themes. */
+export const REPLICATE_COLORS = [
+  '#e69f00',
+  '#d55e00',
+  '#cc79a7',
+  '#8b5cf6',
+  '#b45309',
+  '#db2777',
+  '#64748b',
+  '#ca8a04',
+] as const;
+
+export function replicateColor(index: number): string {
+  return REPLICATE_COLORS[index % REPLICATE_COLORS.length]!;
+}
+
+function truncateText(text: string, fontSize: number, maxWidth: number): string {
+  if (approxTextWidth(text, fontSize) <= maxWidth) return text;
+  let t = text;
+  while (t.length > 1 && approxTextWidth(`${t}…`, fontSize) > maxWidth) t = t.slice(0, -1);
+  return `${t.trimEnd()}…`;
 }
 
 function isDrawable(b: BoxPlotStats | undefined): b is BoxPlotStats {
@@ -180,11 +400,15 @@ export function buildComparisonSvg(o: ComparisonSvgOptions): string {
   const showN = o.showN ?? true;
   const conds = o.conditions.slice(0, MAX_COMPARISON_CONDITIONS);
   const key = (k: string) => (o.interactive ? ` data-label-key="${k}" style="cursor:text"` : '');
+  const showDots =
+    (o.showReplicates ?? false) && conds.some((c) => (c.replicates?.length ?? 0) > 0);
+  const twoLineN = showN && conds.some((c) => c.counts !== undefined);
 
+  const legendW = showDots ? 168 : 0;
   const padL = 92;
-  const padR = 24;
+  const padR = 24 + legendW;
   const padT = 58;
-  const padB = showN ? 104 : 86;
+  const padB = (showN ? 104 : 86) + (twoLineN ? 13 : 0);
   const pw = w - padL - padR;
   const ph = h - padT - padB;
   const plotBottom = padT + ph;
@@ -198,6 +422,9 @@ export function buildComparisonSvg(o: ComparisonSvgOptions): string {
       vals.push(b.whiskerLow, b.whiskerHigh);
       if (showOutliers) {
         for (const v of b.outliers) if (Number.isFinite(v)) vals.push(v);
+      }
+      if (showDots) {
+        for (const rep of c.replicates ?? []) if (Number.isFinite(rep.mean[r])) vals.push(rep.mean[r]);
       }
     }
   }
@@ -256,8 +483,8 @@ export function buildComparisonSvg(o: ComparisonSvgOptions): string {
   const swatch = 14;
   const gap = 26;
   const itemWidths = legendItems.map((it) => swatch + 7 + approxTextWidth(it.label, 13));
-  const legendW = itemWidths.reduce((a, b) => a + b, 0) + gap * (legendItems.length - 1);
-  let lx = padL + pw / 2 - legendW / 2;
+  const regionLegendW = itemWidths.reduce((a, b) => a + b, 0) + gap * (legendItems.length - 1);
+  let lx = padL + pw / 2 - regionLegendW / 2;
   const ly = 24;
   legendItems.forEach((it, i) => {
     const col = pal.regions[it.r];
@@ -279,8 +506,8 @@ export function buildComparisonSvg(o: ComparisonSvgOptions): string {
   // Boxes
   const nCond = Math.max(1, conds.length);
   const groupW = pw / nCond;
-  const slot = Math.min(groupW / 3.4, 76);
-  const boxW = slot * 0.62;
+  const slot = Math.min(groupW / 2.3, 90);
+  const boxW = Math.min(slot * 0.62, 52);
   const capW = boxW * 0.5;
   conds.forEach((c, ci) => {
     const gx = padL + groupW * (ci + 0.5);
@@ -325,21 +552,46 @@ export function buildComparisonSvg(o: ComparisonSvgOptions): string {
           }
           parts.push(`<g fill="none" stroke="${col}" stroke-width="1" stroke-opacity="0.8">${dots.join('')}</g>`);
         }
+        if (showDots && c.replicates && c.replicates.length > 0) {
+          // One large dot per replicate mean, spread evenly across the box so none hide another
+          const reps = c.replicates;
+          const spread = boxW * 0.64;
+          const dots: string[] = [];
+          reps.forEach((rep, k) => {
+            const v = rep.mean[r];
+            if (!Number.isFinite(v)) return;
+            const dx = reps.length > 1 ? (k / (reps.length - 1) - 0.5) * spread : 0;
+            dots.push(
+              `<circle cx="${f(cx + dx)}" cy="${f(yPx(v))}" r="5.5" fill="${replicateColor(k)}"/>`,
+            );
+          });
+          parts.push(`<g stroke="${pal.bg}" stroke-width="1.25">${dots.join('')}</g>`);
+        }
       }
       if (showN) {
-        parts.push(
-          `<text x="${cx.toFixed(1)}" y="${plotBottom + 18}" text-anchor="middle" fill="${pal.muted}" font-family="${FONT}" font-size="11">n=${b?.n ?? 0}</text>`,
-        );
+        const cnt = c.counts?.[r];
+        if (cnt) {
+          parts.push(
+            `<text x="${cx.toFixed(1)}" y="${plotBottom + 18}" text-anchor="middle" fill="${pal.muted}" font-family="${FONT}" font-size="11">n = ${cnt.samples} ${cnt.samples === 1 ? 'sample' : 'samples'}</text>`,
+            `<text x="${cx.toFixed(1)}" y="${plotBottom + 31}" text-anchor="middle" fill="${pal.muted}" font-family="${FONT}" font-size="10">(${cnt.cells.toLocaleString('en-US')} ${cnt.cells === 1 ? 'cell' : 'cells'})</text>`,
+          );
+        } else {
+          parts.push(
+            `<text x="${cx.toFixed(1)}" y="${plotBottom + 18}" text-anchor="middle" fill="${pal.muted}" font-family="${FONT}" font-size="11">n=${b?.n ?? 0}</text>`,
+          );
+        }
       }
     });
     // Condition name, shrunk to fit its group
     let fs = 14;
     while (fs > 9 && approxTextWidth(c.label, fs) > groupW - 8) fs -= 0.5;
-    const ty = plotBottom + (showN ? 42 : 24);
+    const ty = plotBottom + (showN ? 42 : 24) + (twoLineN ? 13 : 0);
     parts.push(
       `<text x="${gx.toFixed(1)}" y="${ty}" text-anchor="middle" fill="${pal.text}" font-family="${FONT}" font-size="${fs}" font-weight="bold"${key(`cond-${ci}`)}>${escapeXml(c.label)}</text>`,
     );
   });
+
+  if (showDots) parts.push(replicateLegend(conds, w - legendW + 6, padT, h - 16, legendW - 12, pal.text));
 
   return (
     `<?xml version="1.0" encoding="UTF-8"?>` +
@@ -347,4 +599,53 @@ export function buildComparisonSvg(o: ComparisonSvgOptions): string {
     parts.join('') +
     `</svg>`
   );
+}
+
+/** Member colour legend (right of the plot), one block per condition. */
+function replicateLegend(
+  conds: readonly ComparisonConditionData[],
+  x: number,
+  top: number,
+  bottom: number,
+  width: number,
+  textColor: string,
+): string {
+  type Line = { text: string; color?: string; bold?: boolean };
+  const lines: Line[] = [{ text: 'Replicate means', bold: true }];
+  for (const c of conds) {
+    const reps = c.replicates ?? [];
+    if (reps.length === 0) continue;
+    lines.push({ text: c.label, bold: true });
+    reps.forEach((rep, k) => lines.push({ text: rep.label, color: replicateColor(k) }));
+  }
+  let lh = 17;
+  let fs = 11;
+  const avail = bottom - top;
+  while (lines.length * lh > avail && lh > 11) {
+    lh -= 1;
+    fs = Math.max(9, fs - 0.25);
+  }
+  const maxLines = Math.max(1, Math.floor(avail / lh));
+  let shown = lines;
+  if (lines.length > maxLines) {
+    shown = lines.slice(0, maxLines - 1);
+    shown.push({ text: `+${lines.length - shown.length} more` });
+  }
+  const out: string[] = [];
+  shown.forEach((ln, i) => {
+    const y = top + i * lh + lh / 2;
+    const indent = ln.color ? 16 : 0;
+    const label = truncateText(ln.text, fs, width - indent);
+    if (ln.color) {
+      out.push(
+        `<circle cx="${(x + 5).toFixed(1)}" cy="${y.toFixed(1)}" r="5" fill="${ln.color}"/>`,
+      );
+    }
+    out.push(
+      `<text x="${(x + indent).toFixed(1)}" y="${y.toFixed(1)}" dy="0.35em" fill="${textColor}" font-family="${FONT}" font-size="${fs}"${
+        ln.bold ? ' font-weight="bold"' : ''
+      }>${escapeXml(label)}</text>`,
+    );
+  });
+  return `<g>${out.join('')}</g>`;
 }
