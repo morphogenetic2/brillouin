@@ -3,10 +3,8 @@ import { buildBatchPlan, summarizeBatchPlan } from './core/batch';
 import { buildCellsCsv, buildResultsCsv } from './core/exports';
 import { computeAutoFitCentreFrame, frameAtFitCentre } from './core/geometry';
 import {
-  getLastThreshold,
   getLastThresholdForSource,
   getBaseRegion,
-  getLastThresholdSource,
   gridSpaceFromGeom,
   remapMaskOpsToSpace,
   updateLastThresholdPolarity,
@@ -15,6 +13,13 @@ import {
 } from './core/maskOps';
 import { discoverAcquisitions, type DiscoveredAcquisition, type InputFileItem } from './core/parsers';
 import { parseSession, serializeSession } from './core/session';
+import {
+  applySessionEntry,
+  cellsCsvInput,
+  resultsCsvInputs,
+  sessionEntries,
+  sessionRestoredMessage,
+} from './core/sliceIO';
 import {
   addComparisonEntry,
   groupComparisonEntries,
@@ -63,7 +68,6 @@ import {
   type Point,
   type RegionCodeValue,
   type ScaleInfo,
-  type SessionSliceEntry,
   type SkippedFolder,
   type SliceFlag,
   type SliceSettings,
@@ -105,18 +109,13 @@ import {
   exportOverlayPng,
   exportRegionMapPng,
 } from './utils/canvasExports';
-import { focusedElementOwnsKey } from './utils/keyboardTargets';
+import { buildMapCellMenu, buildSliceMenu, buildViewerMenu } from './app/contextMenus';
+import { useKeyboardShortcuts } from './app/useKeyboardShortcuts';
 import { deriveWorkflow } from './core/workflow';
 import { WorkflowSteps } from './components/WorkflowSteps';
 import { installHoverWheelControls } from './utils/wheelControls';
 import type { AnalyzeSlicePayload } from './worker/protocol';
 import { AnalysisWorkerClient } from './worker/workerClient';
-
-function describeStackForExport(stack: SliceStack | undefined): string {
-  if (!stack) return '';
-  const name = stack.index > 0 ? stack.label : 'Single scan';
-  return `${name} (${formatStackPosition(stack)}; ${formatStackGrid(stack)})`;
-}
 
 export const App: React.FC = () => {
   const workerRef = useRef<AnalysisWorkerClient | null>(null);
@@ -1432,106 +1431,26 @@ export const App: React.FC = () => {
   );
 
   // Global keyboard shortcuts (Undo/Redo, slice navigation, tools, bucket fill, brush size, overlays, help)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      // Yield only to controls that use the key themselves (text fields, selects, slider arrows);
-      // a just-clicked checkbox or button must not swallow tool keys, ↑/↓ or Ctrl+Z.
-      if (focusedElementOwnsKey(e)) return;
-
-      if (confirmDialog) {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          setConfirmDialog(null);
-        }
-        return;
-      }
-
-      if (e.key === 'F1' || (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey)) {
-        if (!show3DModal && !spectrumCell && !showComparison && !renameDialog) {
-          e.preventDefault();
-          setShowHelpModal((v) => !v);
-        }
-        return;
-      }
-
-      if (show3DModal || spectrumCell || showHelpModal || showComparison || renameDialog) return;
-
-      const key = e.key.toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && key === 'z') {
-        e.preventDefault();
-        if (isBusy) return;
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && key === 'y') {
-        e.preventDefault();
-        if (isBusy) return;
-        handleRedo();
-        return;
-      }
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-
-      if (e.key === 'ArrowUp' || e.key === 'PageUp') {
-        const order = orderedIdsRef.current;
-        if (order.length > 1 && selectedId) {
-          e.preventDefault();
-          const idx = order.indexOf(selectedId);
-          if (idx > 0) {
-            handleSelectSliceClick(order[idx - 1]!, { shiftKey: e.shiftKey });
-          }
-        }
-      } else if (e.key === 'ArrowDown' || e.key === 'PageDown') {
-        const order = orderedIdsRef.current;
-        if (order.length > 1 && selectedId) {
-          e.preventDefault();
-          const idx = order.indexOf(selectedId);
-          if (idx >= 0 && idx + 1 < order.length) {
-            handleSelectSliceClick(order[idx + 1]!, { shiftKey: e.shiftKey });
-          }
-        }
-      } else if (key === 'b') {
-        setTool('brush');
-      } else if (key === 's') {
-        setTool('marquee');
-      } else if (key === 'l') {
-        setTool('lasso');
-      } else if (key === 'p') {
-        setTool('polygon');
-      } else if (key === 'e') {
-        setTool('eraser');
-      } else if (key === 'g') {
-        setTool('bucket');
-      } else if (e.key === '[' || e.key === ']') {
-        const curSlice = selectedIdRef.current
-          ? slicesRef.current.find((s) => s.id === selectedIdRef.current)
-          : null;
-        const maxR = Math.max(100, Math.round((curSlice?.geom?.cellStep ?? 20) * 4));
-        const delta = Math.max(2, Math.round(maxR / 50));
-        setBrushRadius((r) =>
-          e.key === '[' ? Math.max(1, r - delta) : Math.min(maxR, r + delta),
-        );
-      } else if (key === 'm') {
-        setShowMask((v) => !v);
-      } else if (key === 'r') {
-        setShowRegions((v) => !v);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    handleUndo,
-    handleRedo,
-    handleSelectSliceClick,
-    selectedId,
-    show3DModal,
-    spectrumCell,
-    showHelpModal,
-    confirmDialog,
-    showComparison,
-    renameDialog,
+  const closeConfirmDialog = useCallback(() => setConfirmDialog(null), []);
+  useKeyboardShortcuts({
+    confirmOpen: confirmDialog !== null,
+    closeConfirm: closeConfirmDialog,
+    otherModalOpen: show3DModal || spectrumCell !== null || showComparison || renameDialog !== null,
+    helpOpen: showHelpModal,
+    setHelpOpen: setShowHelpModal,
     isBusy,
-  ]);
+    onUndo: handleUndo,
+    onRedo: handleRedo,
+    selectedId,
+    orderedIdsRef,
+    onSelectSlice: handleSelectSliceClick,
+    setTool,
+    setBrushRadius,
+    selectedIdRef,
+    slicesRef,
+    setShowMask,
+    setShowRegions,
+  });
 
   const handleCopyPrevMask = useCallback(() => {
     if (!selectedSlice || !prevSliceWithOps) return;
@@ -1920,23 +1839,7 @@ export const App: React.FC = () => {
 
   // Session open / save
   const handleSaveSession = () => {
-    const map: Record<string, SessionSliceEntry> = {};
-    for (const s of slices) {
-      const entry: SessionSliceEntry = { ops: s.ops, settings: s.settings };
-      if (s.frame && (!s.detectedFrame || JSON.stringify(s.frame) !== JSON.stringify(s.detectedFrame))) {
-        entry.frame = s.frame;
-      }
-      if (s.scaleInfo.manualPxPerMm !== null) {
-        entry.manualPxPerMm = s.scaleInfo.manualPxPerMm;
-      }
-      if (s.reviewed) {
-        entry.reviewed = true;
-      }
-      if (s.autoSegmented && s.ops.length > 0) {
-        entry.autoSegmented = true;
-      }
-      map[s.id] = entry;
-    }
+    const map = sessionEntries(slices);
     downloadTextFile(
       serializeSession(map, {
         dismissBf,
@@ -1998,93 +1901,29 @@ export const App: React.FC = () => {
         continue;
       }
       restored++;
-      const nextScaleInfo: ScaleInfo =
-        entry.manualPxPerMm !== undefined
-          ? {
-              ...s.scaleInfo,
-              manualPxPerMm: entry.manualPxPerMm,
-              effectivePxPerMm: entry.manualPxPerMm,
-              source: 'manual',
-            }
-          : s.scaleInfo;
-      const autoFrameForScale =
-        !entry.frame &&
-        s.detectedFrame === null &&
-        entry.manualPxPerMm !== undefined
-          ? computeAutoFitCentreFrame({
-              fitCenterX: s.fitCenterX,
-              fitCenterY: s.fitCenterY,
-              effectivePxPerMm: entry.manualPxPerMm,
-              stepMm: s.stepMm,
-              N: s.N,
-              imgWidth: s.width,
-              imgHeight: s.height,
-            })
-          : null;
-      const nextFrame = entry.frame ?? autoFrameForScale ?? s.defaultFrame;
-      updateSliceById(s.id, (prev) => ({
-        ...prev,
-        ops: entry.ops,
-        settings: entry.settings,
-        frame: nextFrame,
-        defaultFrame: autoFrameForScale ?? prev.defaultFrame,
-        frameManuallyEdited: Boolean(entry.frame),
-        scaleInfo: nextScaleInfo,
-        undoStack: [],
-        redoStack: [],
-        touched: entry.ops.length > 0 && !entry.autoSegmented,
-        autoSegmented: Boolean(entry.autoSegmented) && entry.ops.length > 0,
-        reviewed: Boolean(entry.reviewed),
-      }));
+      updateSliceById(s.id, (prev) => applySessionEntry(prev, entry));
       await runAnalyzeForSlice(s.id);
     }
 
     const manual = (session.legacyManualSlices ?? []).filter((id) =>
       slicesRef.current.some((s) => s.id === id),
     ).length;
-    setSessionMessage(
-      `Session restored for ${restored} matching slice(s).` +
-        (manual > 0
-          ? ` ${manual} older slice(s) kept their manual FG/BG selection (unpainted areas excluded).`
-          : ''),
-    );
+    setSessionMessage(sessionRestoredMessage(restored, manual));
   };
 
   // Exports
   const handleExportResultsCsv = () => {
     const csv = buildResultsCsv(
-      slices.map((s) => ({
-        acquisition: s.id,
-        zAbs: s.zAbs,
-        stats: s.stats,
-        boxPlots: s.boxPlots,
-        settings: s.settings,
-        threshold: getLastThreshold(s.ops),
-        thresholdSource: getLastThresholdSource(s.ops),
-        stack: describeStackForExport(stackBySliceId.get(s.id)),
-        imageScalePxPerMm: s.scaleInfo.effectivePxPerMm,
-        flags: sliceMeta.get(s.id)?.flags ?? [],
-        reviewed: s.reviewed,
-      })),
+      resultsCsvInputs(slices, stackBySliceId, (id) => sliceMeta.get(id)?.flags ?? []),
     );
     downloadTextFile(csv, 'results.csv');
     showToast(`Exported results.csv (${slices.length} slices)`);
   };
 
   const handleExportCellsCsv = () => {
-    if (!selectedSlice || !selectedSlice.geom || !selectedSlice.regions) return;
-    const csv = buildCellsCsv({
-      acquisition: selectedSlice.id,
-      geom: selectedSlice.geom,
-      stepMm: selectedSlice.stepMm,
-      xValuesMm: selectedSlice.xValuesMm,
-      yValuesMm: selectedSlice.yValuesMm,
-      regions: selectedSlice.regions,
-      shift: selectedSlice.maps.shift,
-      fwhm: selectedSlice.maps.fwhm,
-      amplitude: selectedSlice.maps.amplitude,
-    });
-    downloadTextFile(csv, 'cells.csv');
+    const input = selectedSlice ? cellsCsvInput(selectedSlice) : null;
+    if (!selectedSlice || !input) return;
+    downloadTextFile(buildCellsCsv(input), 'cells.csv');
     showToast(`Exported cells.csv (${selectedSlice.id})`);
   };
 
@@ -2136,85 +1975,34 @@ export const App: React.FC = () => {
     (e: React.MouseEvent, cell: { i: number; j: number } | null) => {
       if (!selectedSlice) return;
       const stackIdSet = new Set(activeStackIdsRef.current);
-      const hasStackSeg = slicesRef.current.some((s) => stackIdSet.has(s.id) && s.ops.length > 0);
-      const items: ContextMenuItem[] = [];
-      if (cell && selectedSlice.geom) {
-        const pointId = cell.j * selectedSlice.geom.nx + cell.i;
-        const hasFile = selectedSlice.spectraFiles.has(pointId);
-        items.push({
-          label: hasFile
-            ? `Inspect spectrum — Cell (${cell.i}, ${cell.j}) [#${pointId}]`
-            : `No spectrum for Cell (${cell.i}, ${cell.j})`,
-          disabled: !hasFile,
-          onClick: () => openSpectrumAtCell(selectedSlice, cell.i, cell.j),
-        });
-      }
-      items.push(
-        ...(selectedMapOnly
-          ? [
-              {
-                label: 'Show Shift map in viewer',
-                dividerBefore: items.length > 0,
-                disabled: !selectedSlice.geom,
-                onClick: () => setActiveViewerParamMap('shift'),
-              },
-            ]
-          : [
-              {
-                label: viewerParamMap ? 'Return to Brightfield image' : 'Show Shift map in viewer',
-                dividerBefore: items.length > 0,
-                disabled: !selectedSlice.geom,
-                onClick: () => setActiveViewerParamMap(viewerParamMap ? null : 'shift'),
-              },
-            ]),
-        {
-          label: 'Show FWHM map in viewer',
-          disabled: !selectedSlice.geom,
-          onClick: () => setActiveViewerParamMap('fwhm'),
+      const items = buildViewerMenu({
+        slice: selectedSlice,
+        cell,
+        mapOnly: selectedMapOnly,
+        hasUsableBf: selectedHasUsableBf,
+        viewerParamMap,
+        cropToScan,
+        showRegions,
+        showMask,
+        stackHasSegmentation: slicesRef.current.some(
+          (s) => stackIdSet.has(s.id) && s.ops.length > 0,
+        ),
+        stackName: activeStackName,
+        canOpen3D: activeStackIdsRef.current.length >= 2,
+        actions: {
+          openSpectrum: (i, j) => openSpectrumAtCell(selectedSlice, i, j),
+          clearSlice: requestClearSliceConfirm,
+          clearStack: requestClearStackConfirm,
+          open3D: () => setShow3DModal(true),
         },
-        {
-          label: 'Show Amplitude map in viewer',
-          disabled: !selectedSlice.geom,
-          onClick: () => setActiveViewerParamMap('amplitude'),
+        viewActions: {
+          showParamMap: setActiveViewerParamMap,
+          toggleDismissBf: handleToggleDismissBf,
+          toggleCropToScan: () => setCropToScan((v) => !v),
+          toggleRegions: () => setShowRegions((v) => !v),
+          toggleMask: () => setShowMask((v) => !v),
         },
-        {
-          label: selectedMapOnly ? 'Show BF image' : 'Hide BF image (map-only mode)',
-          dividerBefore: true,
-          disabled: !selectedHasUsableBf,
-          onClick: handleToggleDismissBf,
-        },
-        {
-          label: cropToScan ? 'Disable crop to scan area' : 'Crop to scan area',
-          disabled: selectedMapOnly,
-          onClick: () => setCropToScan((v) => !v),
-        },
-        {
-          label: showRegions ? 'Hide regions overlay' : 'Show regions overlay',
-          onClick: () => setShowRegions((v) => !v),
-        },
-        {
-          label: showMask ? 'Hide mask overlay' : 'Show mask overlay',
-          onClick: () => setShowMask((v) => !v),
-        },
-        {
-          label: 'Clear segmentation (slice)…',
-          dividerBefore: true,
-          disabled: selectedSlice.ops.length === 0,
-          onClick: requestClearSliceConfirm,
-        },
-        {
-          label: `Clear segmentation (${activeStackName})…`,
-          disabled: !hasStackSeg,
-          onClick: requestClearStackConfirm,
-        },
-      );
-      if (activeStackIdsRef.current.length >= 2) {
-        items.push({
-          label: `Open 3D Explorer (${activeStackName})…`,
-          dividerBefore: true,
-          onClick: () => setShow3DModal(true),
-        });
-      }
+      });
       setContextMenu({ x: e.clientX, y: e.clientY, items });
     },
     [
@@ -2237,59 +2025,30 @@ export const App: React.FC = () => {
   const openMapCellContextMenu = useCallback(
     (e: React.MouseEvent, param: ParameterKey, i: number, j: number) => {
       if (!selectedSlice || !selectedSlice.geom) return;
-      const pointId = j * selectedSlice.geom.nx + i;
-      const hasFile = selectedSlice.spectraFiles.has(pointId);
       const stackIdSet = new Set(activeStackIdsRef.current);
-      const hasStackSeg = slicesRef.current.some((s) => stackIdSet.has(s.id) && s.ops.length > 0);
-      const paramLabel = param === 'shift' ? 'Shift' : param === 'fwhm' ? 'FWHM' : 'Amplitude';
-      const isShowingThisParam = effectiveViewerParamMap === param;
-      const items: ContextMenuItem[] = [
-        {
-          label: hasFile
-            ? `Inspect spectrum — Cell (${i}, ${j}) [#${pointId}]`
-            : `No spectrum for Cell (${i}, ${j})`,
-          disabled: !hasFile,
-          onClick: () => openSpectrumAtCell(selectedSlice, i, j),
+      const items = buildMapCellMenu({
+        slice: selectedSlice,
+        param,
+        i,
+        j,
+        mapOnly: selectedMapOnly,
+        effectiveViewerParamMap,
+        stackHasSegmentation: slicesRef.current.some(
+          (s) => stackIdSet.has(s.id) && s.ops.length > 0,
+        ),
+        stackName: activeStackName,
+        canOpen3D: activeStackIdsRef.current.length >= 2,
+        actions: {
+          openSpectrum: (ci, cj) => openSpectrumAtCell(selectedSlice, ci, cj),
+          clearSlice: requestClearSliceConfirm,
+          clearStack: requestClearStackConfirm,
+          open3D: () => setShow3DModal(true),
         },
-        ...(selectedMapOnly
-          ? [
-              {
-                label: isShowingThisParam
-                  ? `${paramLabel} map active in viewer`
-                  : `Show ${paramLabel} map in viewer`,
-                dividerBefore: true,
-                disabled: isShowingThisParam,
-                onClick: () => setActiveViewerParamMap(param),
-              },
-            ]
-          : [
-              {
-                label: isShowingThisParam
-                  ? 'Return to Brightfield in viewer'
-                  : `Maximize ${paramLabel} map in viewer`,
-                dividerBefore: true,
-                onClick: () => toggleViewerParamMap(param),
-              },
-            ]),
-        {
-          label: 'Clear segmentation (slice)…',
-          dividerBefore: true,
-          disabled: selectedSlice.ops.length === 0,
-          onClick: requestClearSliceConfirm,
+        viewActions: {
+          showParamMap: setActiveViewerParamMap,
+          toggleParamMap: toggleViewerParamMap,
         },
-        {
-          label: `Clear segmentation (${activeStackName})…`,
-          disabled: !hasStackSeg,
-          onClick: requestClearStackConfirm,
-        },
-      ];
-      if (activeStackIdsRef.current.length >= 2) {
-        items.push({
-          label: `Open 3D Explorer (${activeStackName})…`,
-          dividerBefore: true,
-          onClick: () => setShow3DModal(true),
-        });
-      }
+      });
       setContextMenu({ x: e.clientX, y: e.clientY, items });
     },
     [
@@ -2389,84 +2148,39 @@ export const App: React.FC = () => {
         selectionAnchorRef.current = sliceId;
       }
 
-      const selectedRecords = allSlices.filter((s) => activeSelection.has(s.id));
-      const otherRecords = allSlices.filter((s) => !activeSelection.has(s.id));
-      const selCount = selectedRecords.length;
-      const otherCount = otherRecords.length;
-      const allReviewed = selectedRecords.every((s) => s.reviewed);
-      const segmentedInSel = selectedRecords.filter((s) => s.ops.length > 0);
-
-      const items: ContextMenuItem[] = [
-        {
-          label:
-            selCount > 1
-              ? allReviewed
-                ? `Unmark ${selCount} selected as reviewed`
-                : `Mark ${selCount} selected as reviewed`
-              : target.reviewed
-                ? 'Unmark reviewed'
-                : 'Mark as reviewed',
-          disabled: isBusy,
-          onClick: () => {
-            const nextReviewed = !allReviewed;
-            const ids = new Set(selectedRecords.map((s) => s.id));
-            setSlices((prev) =>
-              prev.map((s) => (ids.has(s.id) ? { ...s, reviewed: nextReviewed } : s)),
-            );
-          },
-        },
-        {
-          label:
-            selCount > 1
-              ? `Clear segmentation (${segmentedInSel.length} of ${selCount})`
-              : 'Clear segmentation',
-          disabled: isBusy || segmentedInSel.length === 0,
-          onClick: () => {
-            for (const s of segmentedInSel) {
+      const st = stackBySliceId.get(sliceId);
+      const namedStack = isNamedStack(st) ? st : null;
+      const items = buildSliceMenu({
+        target,
+        selected: allSlices.filter((s) => activeSelection.has(s.id)),
+        others: allSlices.filter((s) => !activeSelection.has(s.id)),
+        allCount: allSlices.length,
+        isBusy,
+        flaggedIds,
+        stackName: namedStack ? stackDisplayName(namedStack, displayNames) : null,
+        actions: {
+          setReviewed: (ids, reviewed) =>
+            setSlices((prev) => prev.map((s) => (ids.has(s.id) ? { ...s, reviewed } : s))),
+          clearSegmentation: (segmented) => {
+            for (const s of segmented) {
               commitOps(s, [], { clearTouched: true });
             }
             showToast(
-              segmentedInSel.length === 1
-                ? `Cleared segmentation on ${segmentedInSel[0]!.id}`
-                : `Cleared segmentation on ${segmentedInSel.length} slices`,
+              segmented.length === 1
+                ? `Cleared segmentation on ${segmented[0]!.id}`
+                : `Cleared segmentation on ${segmented.length} slices`,
             );
           },
-        },
-        {
-          label: 'Rename slice…',
-          dividerBefore: true,
-          disabled: selCount > 1,
-          onClick: () => openRenameSlice(sliceId),
-        },
-        ...(() => {
-          const st = stackBySliceId.get(sliceId);
-          if (!isNamedStack(st)) return [];
-          const name = stackDisplayName(st, displayNames);
-          return [
-            { label: `Rename stack ${name}…`, onClick: () => openRenameStack(st) },
-            {
-              label: `Add ${name} to comparison graph`,
-              onClick: () => addStackToComparison(st),
-            },
-          ];
-        })(),
-        {
-          label: 'Add slice to comparison graph',
-          disabled: selCount > 1,
-          onClick: () => addSliceToComparison(sliceId),
-        },
-        {
-          label: `Select all (${allSlices.length})`,
-          dividerBefore: true,
-          disabled: selCount === allSlices.length,
-          onClick: () => {
-            setSelectedIds(new Set(allSlices.map((s) => s.id)));
+          renameSlice: () => openRenameSlice(sliceId),
+          renameStack: () => {
+            if (namedStack) openRenameStack(namedStack);
           },
-        },
-        {
-          label: 'Invert selection',
-          disabled: allSlices.length === 0,
-          onClick: () => {
+          addStackToComparison: () => {
+            if (namedStack) addStackToComparison(namedStack);
+          },
+          addSliceToComparison: () => addSliceToComparison(sliceId),
+          selectAll: () => setSelectedIds(new Set(allSlices.map((s) => s.id))),
+          invertSelection: () => {
             const inverted = new Set<string>();
             for (const s of allSlices) {
               if (!activeSelection.has(s.id)) inverted.add(s.id);
@@ -2478,77 +2192,17 @@ export const App: React.FC = () => {
               selectionAnchorRef.current = first;
             }
           },
-        },
-        {
-          label:
-            selCount > 1
-              ? `Remove selection (${selCount})…`
-              : target.ops.length > 0
-                ? 'Remove slice…'
-                : 'Remove slice',
-          dividerBefore: true,
-          danger: true,
-          disabled: isBusy || selCount === 0,
-          onClick: () => {
-            const ids = selectedRecords.map((s) => s.id);
-            const hasEdits = segmentedInSel.length > 0;
-            if (selCount > 1 || hasEdits) {
-              setConfirmDialog({
-                title: selCount > 1 ? 'Remove selected slices' : 'Remove slice',
-                message:
-                  selCount > 1
-                    ? `Remove the ${selCount} selected slice(s) from the loaded stack?${hasEdits ? ` (${segmentedInSel.length} have segmentation edits.)` : ''} Files on disk are not modified.`
-                    : `Remove "${target.id}" from the loaded stack? Its segmentation edits will be discarded (files on disk are not modified).`,
-                confirmLabel: selCount > 1 ? `Remove ${selCount} slices` : 'Remove slice',
-                onConfirm: () => {
-                  setConfirmDialog(null);
-                  removeSlicesByIds(ids);
-                },
-              });
-            } else {
-              removeSlicesByIds(ids);
-            }
-          },
-        },
-        {
-          label: `Remove others (${otherCount})…`,
-          danger: true,
-          disabled: isBusy || otherCount === 0,
-          onClick: () => {
-            const ids = otherRecords.map((s) => s.id);
-            const editedOthers = otherRecords.filter((s) => s.ops.length > 0).length;
+          remove: removeSlicesByIds,
+          confirm: (req) =>
             setConfirmDialog({
-              title: 'Remove unselected slices',
-              message: `Remove the other ${otherCount} unselected slice(s) and keep only the ${selCount} selected slice(s)?${editedOthers > 0 ? ` (${editedOthers} unselected slice(s) have segmentation edits.)` : ''} Files on disk are not modified.`,
-              confirmLabel: `Remove ${otherCount} slice${otherCount > 1 ? 's' : ''}`,
+              ...req,
               onConfirm: () => {
                 setConfirmDialog(null);
-                removeSlicesByIds(ids);
+                req.onConfirm();
               },
-            });
-          },
+            }),
         },
-      ];
-
-      if (flaggedIds.length > 0) {
-        items.push({
-          label: `Remove all flagged slices (${flaggedIds.length})…`,
-          danger: true,
-          disabled: isBusy,
-          onClick: () => {
-            const ids = flaggedIds.slice();
-            setConfirmDialog({
-              title: 'Remove all flagged slices',
-              message: `Remove all ${ids.length} flagged slice(s) from the loaded stack? Files on disk are not modified.`,
-              confirmLabel: `Remove ${ids.length} slice${ids.length > 1 ? 's' : ''}`,
-              onConfirm: () => {
-                setConfirmDialog(null);
-                removeSlicesByIds(ids);
-              },
-            });
-          },
-        });
-      }
+      });
 
       setContextMenu({ x: e.clientX, y: e.clientY, items });
     },

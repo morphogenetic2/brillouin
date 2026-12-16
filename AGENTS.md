@@ -24,6 +24,8 @@ The Vite build (`vite-plugin-singlefile`) outputs a self-contained single-file `
     - `imageEncoders.ts` — Pure 24-bit BMP & Baseline TIFF 6.0 encoders and standalone light/dark spectrum SVG export builder.
     - `session.ts` — Session JSON v1 serializer/validator (`ops`, `settings`, `frame`, `manualPxPerMm`, `dismissBf`, `op.space`).
     - `exports.ts` & `batch.ts` — RFC 4180 `results.csv` / `cells.csv` builders and untouched-slice batch planner.
+    - `sliceIO.ts` — Loaded slices → export inputs (`resultsCsvInputs`, `cellsCsvInput`) and session entries; `applySessionEntry` restores one slice from a session.
+  - `src/app/` — App-level helpers split out of `App.tsx`: `contextMenus.ts` (viewer, map-cell and slice-list right-click menu builders) and `useKeyboardShortcuts.ts` (global shortcuts hook).
   - `src/worker/` — Inlined Blob-URL Web Worker (`analysis.worker.ts`, `protocol.ts`, `workerClient.ts`) built into `src/generated/analysis.worker.bundle.js` via `vite.worker.config.ts`.
   - `src/components/`:
     - `BFViewer.tsx` — High-performance 2D canvas viewer with cached offscreen bitmaps (`bfCanvas`, `paramMapCanvas`, `maskCanvas`, `regionCache` + `Path2D`), zoom/pan preservation across map switches and edits, brush/eraser/lasso/polygon (with snap-to-start single-click close), and **Show BF image** toggle.
